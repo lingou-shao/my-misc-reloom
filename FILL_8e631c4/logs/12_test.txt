@@ -1,0 +1,309 @@
+✓ 构建完成：64 个文件
+  dist/application/ports/audit.d.ts
+  dist/application/ports/audit.js
+  dist/application/ports/authorizer.d.ts
+  dist/application/ports/authorizer.js
+  dist/application/ports/clock.d.ts
+  dist/application/ports/clock.js
+  dist/application/ports/embedding-provider.d.ts
+  dist/application/ports/embedding-provider.js
+  dist/application/ports/keyword-index.d.ts
+  dist/application/ports/keyword-index.js
+  dist/application/ports/language-model.d.ts
+  dist/application/ports/language-model.js
+  dist/application/ports/logger.d.ts
+  dist/application/ports/logger.js
+  dist/application/ports/memory-repository.d.ts
+  dist/application/ports/memory-repository.js
+  dist/application/ports/ranker.d.ts
+  dist/application/ports/ranker.js
+  dist/application/ports/task-queue.d.ts
+  dist/application/ports/task-queue.js
+  dist/application/ports/vector-index.d.ts
+  dist/application/ports/vector-index.js
+  dist/application/runtime.d.ts
+  dist/application/runtime.js
+  dist/application/services.d.ts
+  dist/application/services.js
+  dist/application/use-cases/recall.d.ts
+  dist/application/use-cases/recall.js
+  dist/application/use-cases/record-turn.d.ts
+  dist/application/use-cases/record-turn.js
+  dist/composition/config.d.ts
+  dist/composition/config.js
+  dist/composition/container.d.ts
+  dist/composition/container.js
+  dist/domain/access.d.ts
+  dist/domain/access.js
+  dist/domain/errors.d.ts
+  dist/domain/errors.js
+  dist/domain/ids.d.ts
+  dist/domain/ids.js
+  dist/domain/memory.d.ts
+  dist/domain/memory.js
+  dist/host/dsh/logger-adapter.d.ts
+  dist/host/dsh/logger-adapter.js
+  dist/host/dsh/plugin.d.ts
+  dist/host/dsh/plugin.js
+  dist/index.d.ts
+  dist/index.js
+  dist/infrastructure/embedding/unconfigured.d.ts
+  dist/infrastructure/embedding/unconfigured.js
+  dist/infrastructure/llm/unconfigured.d.ts
+  dist/infrastructure/llm/unconfigured.js
+  dist/infrastructure/logging/console-logger.d.ts
+  dist/infrastructure/logging/console-logger.js
+  dist/infrastructure/logging/in-memory-audit.d.ts
+  dist/infrastructure/logging/in-memory-audit.js
+  dist/infrastructure/placeholder/unimplemented.d.ts
+  dist/infrastructure/placeholder/unimplemented.js
+  dist/infrastructure/queue/in-memory-queue.d.ts
+  dist/infrastructure/queue/in-memory-queue.js
+  dist/infrastructure/sqlite/connection.d.ts
+  dist/infrastructure/sqlite/connection.js
+  dist/infrastructure/time/system-clock.d.ts
+  dist/infrastructure/time/system-clock.js
+TAP version 13
+# Subtest: 依赖方向、分层与无环（R1/R2/R3/R4/R5）
+ok 1 - 依赖方向、分层与无环（R1/R2/R3/R4/R5）
+  ---
+  duration_ms: 44.5644
+  type: 'test'
+  ...
+# Subtest: domain 是纯业务层：不含 node: 内置与任何外部包
+ok 2 - domain 是纯业务层：不含 node: 内置与任何外部包
+  ---
+  duration_ms: 1.8002
+  type: 'test'
+  ...
+# Subtest: application 不认识 DSH，也不认识 SQLite 驱动
+ok 3 - application 不认识 DSH，也不认识 SQLite 驱动
+  ---
+  duration_ms: 3.2411
+  type: 'test'
+  ...
+# Subtest: ports 只依赖 domain 与同层，不含实现细节
+ok 4 - ports 只依赖 domain 与同层，不含实现细节
+  ---
+  duration_ms: 1.6349
+  type: 'test'
+  ...
+# Subtest: host 只经由 composition 进入业务层
+ok 5 - host 只经由 composition 进入业务层
+  ---
+  duration_ms: 1.0322
+  type: 'test'
+  ...
+# (node:43812) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: 真实 cordis：注册 → 初始化 → 销毁，全程无异常
+ok 6 - 真实 cordis：注册 → 初始化 → 销毁，全程无异常
+  ---
+  duration_ms: 14.6113
+  type: 'test'
+  ...
+# Subtest: 真实 cordis：启动失败（库不存在）会让注册失败，而不是注册一个坏插件
+ok 7 - 真实 cordis：启动失败（库不存在）会让注册失败，而不是注册一个坏插件
+  ---
+  duration_ms: 4.3391
+  type: 'test'
+  ...
+# (node:41344) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: 运行时状态机：created → running → stopped，且 stop 幂等
+ok 8 - 运行时状态机：created → running → stopped，且 stop 幂等
+  ---
+  duration_ms: 6.0938
+  type: 'test'
+  ...
+# Subtest: 停止后不能再启动（单向状态机）
+ok 9 - 停止后不能再启动（单向状态机）
+  ---
+  duration_ms: 2.431
+  type: 'test'
+  ...
+# Subtest: 队列：任务真的被执行，统计可信
+ok 10 - 队列：任务真的被执行，统计可信
+  ---
+  duration_ms: 1.9986
+  type: 'test'
+  ...
+# Subtest: 队列：任务失败会 reject 并计入 failed，不会被吞掉
+ok 11 - 队列：任务失败会 reject 并计入 failed，不会被吞掉
+  ---
+  duration_ms: 0.844
+  type: 'test'
+  ...
+# Subtest: 队列：关闭后拒绝新任务（aborted，不是静默丢弃）
+ok 12 - 队列：关闭后拒绝新任务（aborted，不是静默丢弃）
+  ---
+  duration_ms: 0.4591
+  type: 'test'
+  ...
+# Subtest: 关闭时取消在跑任务，并让 drain 及时返回
+ok 13 - 关闭时取消在跑任务，并让 drain 及时返回
+  ---
+  duration_ms: 7.8391
+  type: 'test'
+  ...
+# Subtest: drain 超时返回 false（不把"没等完"说成"等完了"）
+ok 14 - drain 超时返回 false（不把"没等完"说成"等完了"）
+  ---
+  duration_ms: 21.0017
+  type: 'test'
+  ...
+# Subtest: 运行时 stop 会等工作收尾：任务完成后 drained=true
+ok 15 - 运行时 stop 会等工作收尾：任务完成后 drained=true
+  ---
+  duration_ms: 11.9929
+  type: 'test'
+  ...
+# Subtest: 运行时 stop 超时会报 drained=false，而不是假装干净
+ok 16 - 运行时 stop 超时会报 drained=false，而不是假装干净
+  ---
+  duration_ms: 11.7886
+  type: 'test'
+  ...
+# (node:31076) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: 插件标识与依赖声明：新名字、零宿主依赖
+ok 17 - 插件标识与依赖声明：新名字、零宿主依赖
+  ---
+  duration_ms: 2.1069
+  type: 'test'
+  ...
+# Subtest: 默认配置是安全的：不碰库、串行队列、Embedding 关闭
+ok 18 - 默认配置是安全的：不碰库、串行队列、Embedding 关闭
+  ---
+  duration_ms: 2.0651
+  type: 'test'
+  ...
+# Subtest: 配置校验是真的：非法枚举被拒绝，而不是静默回落
+ok 19 - 配置校验是真的：非法枚举被拒绝，而不是静默回落
+  ---
+  duration_ms: 1.463
+  type: 'test'
+  ...
+# Subtest: apply 只注册一个生命周期 effect，并能在 dispose 后干净关闭
+ok 20 - apply 只注册一个生命周期 effect，并能在 dispose 后干净关闭
+  ---
+  duration_ms: 8.6746
+  type: 'test'
+  ...
+# Subtest: apply 在配置指向不存在的库时启动失败，且不留半个运行时
+ok 21 - apply 在配置指向不存在的库时启动失败，且不留半个运行时
+  ---
+  duration_ms: 1.2491
+  type: 'test'
+  ...
+# Subtest: apply 不注册任何工具（假 ctx 没有 tools，若注册就会 TypeError）
+ok 22 - apply 不注册任何工具（假 ctx 没有 tools，若注册就会 TypeError）
+  ---
+  duration_ms: 0.4393
+  type: 'test'
+  ...
+# (node:37408) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: recordTurn：写入 + 审计，走的是注入的仓储
+ok 23 - recordTurn：写入 + 审计，走的是注入的仓储
+  ---
+  duration_ms: 2.4713
+  type: 'test'
+  ...
+# Subtest: recordTurn：跨身份写入被拒绝，且仓储一次都没被调用
+ok 24 - recordTurn：跨身份写入被拒绝，且仓储一次都没被调用
+  ---
+  duration_ms: 1.6834
+  type: 'test'
+  ...
+# Subtest: recordTurn：master 也不能以他人名义写入（写权限不随 master 放宽）
+ok 25 - recordTurn：master 也不能以他人名义写入（写权限不随 master 放宽）
+  ---
+  duration_ms: 0.3373
+  type: 'test'
+  ...
+# Subtest: recordTurn：形状非法的 seq / turn 抛 data-corruption，而不是写进库
+ok 26 - recordTurn：形状非法的 seq / turn 抛 data-corruption，而不是写进库
+  ---
+  duration_ms: 0.5648
+  type: 'test'
+  ...
+# Subtest: 身份策略：master 可读他人，普通身份不可；写永远只写自己
+ok 27 - 身份策略：master 可读他人，普通身份不可；写永远只写自己
+  ---
+  duration_ms: 0.3585
+  type: 'test'
+  ...
+# Subtest: 空身份在工厂就被拒绝：不允许出现 identity_id = ""
+ok 28 - 空身份在工厂就被拒绝：不允许出现 identity_id = ""
+  ---
+  duration_ms: 0.2754
+  type: 'test'
+  ...
+# Subtest: 未实现的仓储：每个方法都抛 NotImplementedYet 并带 TODO 清单
+ok 29 - 未实现的仓储：每个方法都抛 NotImplementedYet 并带 TODO 清单
+  ---
+  duration_ms: 1.0327
+  type: 'test'
+  ...
+# Subtest: 未实现的 Ranker：抛错而不是返回空列表
+ok 30 - 未实现的 Ranker：抛错而不是返回空列表
+  ---
+  duration_ms: 0.1946
+  type: 'test'
+  ...
+# Subtest: Embedding / LLM 未接入：fail closed，且 health 如实报告
+ok 31 - Embedding / LLM 未接入：fail closed，且 health 如实报告
+  ---
+  duration_ms: 1.5126
+  type: 'test'
+  ...
+# Subtest: recall 用例：抛 NotImplementedYet，且 TODO 覆盖全部流水线阶段
+ok 32 - recall 用例：抛 NotImplementedYet，且 TODO 覆盖全部流水线阶段
+  ---
+  duration_ms: 0.6422
+  type: 'test'
+  ...
+# Subtest: staticAuthorizer 只用于测试：它不能凭空放宽写权限
+ok 33 - staticAuthorizer 只用于测试：它不能凭空放宽写权限
+  ---
+  duration_ms: 0.2619
+  type: 'test'
+  ...
+# (node:23388) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: 打开不存在的库：拒绝，且不创建文件
+ok 34 - 打开不存在的库：拒绝，且不创建文件
+  ---
+  duration_ms: 5.4561
+  type: 'test'
+  ...
+# Subtest: 打开已存在的库：默认只读，读到真实 user_version，close 幂等
+ok 35 - 打开已存在的库：默认只读，读到真实 user_version，close 幂等
+  ---
+  duration_ms: 31.2349
+  type: 'test'
+  ...
+# Subtest: 版本不在已知集合：拒绝打开，且不尝试迁移
+ok 36 - 版本不在已知集合：拒绝打开，且不尝试迁移
+  ---
+  duration_ms: 27.4351
+  type: 'test'
+  ...
+# Subtest: 不给 knownSchemaVersions 时只读取版本、不做判断（诊断用）
+ok 37 - 不给 knownSchemaVersions 时只读取版本、不做判断（诊断用）
+  ---
+  duration_ms: 23.2496
+  type: 'test'
+  ...
+1..37
+# tests 37
+# suites 0
+# pass 37
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 286.0179
+
+✓ 全部测试通过（6 个文件，366ms）
