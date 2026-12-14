@@ -1,0 +1,8 @@
+# 源码快照与校验清单必须逐字节保真。
+# MANIFEST_NEXT_SRC.sha256 是按原始字节算的；一旦发生行尾转换（autocrlf、编辑器格式化），
+# clone 下来跑 verify-extracted.mjs 就会整片报不一致。
+# 因此这里对快照目录与清单显式关闭 text 转换。
+
+next-src-extracted/** -text
+MANIFEST_NEXT_SRC.sha256 -text
+MANIFEST.sha256 -text
