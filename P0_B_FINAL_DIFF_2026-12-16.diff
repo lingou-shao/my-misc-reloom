@@ -1,0 +1,456 @@
+diff --git a/next-src-6d11c44/src/application/ports/logger.ts b/next-src-6d11c44/src/application/ports/logger.ts
+index 5763e3f..1a8d99b 100644
+--- a/next-src-6d11c44/src/application/ports/logger.ts
++++ b/next-src-6d11c44/src/application/ports/logger.ts
+@@ -4,6 +4,10 @@
+  * 约束（§11.7）：诊断信息不得泄露原文、他人身份标识或密钥。
+  * 因此方法的第一个参数是**事件名**（`"queue.task.failed"`），第二参数是可枚举
+  * 的字段对象；两者都不接受自由文本拼接。
++ *
++ * 脱敏规则（E-03 / E-04）也定义在这里，供 `ConsoleLogger`、宿主 logger 适配
++ * （`host/dsh/logger-adapter.ts`）与队列失败回调共用同一份实现，避免各写一套
++ * 并行规则。
+  */
+ export type LogLevel = "debug" | "info" | "warn" | "error";
+ 
+@@ -23,3 +27,105 @@ export const silentLogger: Logger = {
+ 	warn: () => {},
+ 	error: () => {}
+ };
++
++/**
++ * 日志脱敏敏感键（大小写不敏感）。
++ *
++ * 键名命中时：字符串值替换为 `[redacted:length]`，非字符串值替换为 `[redacted]`。
++ * `message` / `stack` 在列，异常原文不得通过普通字段直接输出。
++ */
++export const SENSITIVE_LOG_KEYS: ReadonlySet<string> = new Set([
++	"text",
++	"body",
++	"query",
++	"prompt",
++	"content",
++	"secret",
++	"token",
++	"key",
++	"message",
++	"stack"
++]);
++
++const CIRCULAR = "[circular]";
++const UNSERIALIZABLE = "[unserializable]";
++const REDACTED = "[redacted]";
++
++function redactedString(value: string): string {
++	return `[redacted:${value.length}]`;
++}
++
++function isSensitiveKey(key: string): boolean {
++	return SENSITIVE_LOG_KEYS.has(key.toLowerCase());
++}
++
++function redactSensitive(value: unknown): unknown {
++	if (typeof value === "string") return redactedString(value);
++	return REDACTED;
++}
++
++function redactError(error: Error, seen: WeakSet<object>): Record<string, unknown> {
++	const out: Record<string, unknown> = {
++		name: typeof error.name === "string" && error.name.length > 0 ? error.name : "Error",
++		message: typeof error.message === "string" ? redactedString(error.message) : REDACTED
++	};
++	if ("code" in error && typeof error.code === "string" && error.code.length > 0) {
++		out.code = error.code;
++	}
++	if ("cause" in error && error.cause !== undefined) {
++		out.cause = redactValue(error.cause, seen);
++	}
++	return out;
++}
++
++function redactValue(value: unknown, seen: WeakSet<object>): unknown {
++	if (value === null || value === undefined) return value;
++	if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
++	if (typeof value === "bigint") return value.toString();
++	if (typeof value !== "object") return UNSERIALIZABLE;
++
++	if (seen.has(value)) return CIRCULAR;
++	seen.add(value);
++
++	if (value instanceof Error) return redactError(value, seen);
++	if (Array.isArray(value)) return value.map((item) => redactValue(item, seen));
++
++	const out: Record<string, unknown> = {};
++	for (const [key, inner] of Object.entries(value)) {
++		if (key === "__proto__") continue;
++		out[key] = isSensitiveKey(key) ? redactSensitive(inner) : redactValue(inner, seen);
++	}
++	return out;
++}
++
++/**
++ * 按统一规则复制一份可安全写日志的 fields（不修改入参对象）。
++ * 覆盖顶层与嵌套敏感键、数组、Error 对象与循环引用。
++ */
++export function redactLogFields(fields: LogFields | undefined): LogFields | undefined {
++	if (fields === undefined) return undefined;
++	const seen = new WeakSet<object>();
++	const out: Record<string, unknown> = {};
++	for (const [key, value] of Object.entries(fields)) {
++		if (key === "__proto__") continue;
++		out[key] = isSensitiveKey(key) ? redactSensitive(value) : redactValue(value, seen);
++	}
++	return out;
++}
++
++/**
++ * 把异常收敛成只含安全分类的日志字段（不含 message / stack / 异常对象本身）。
++ * 用于队列失败回调这类"必须记录失败，但不得输出原始异常"的位置。
++ */
++export function summarizeError(error: unknown): LogFields {
++	if (error instanceof Error) {
++		const out: Record<string, unknown> = {
++			errorName: typeof error.name === "string" && error.name.length > 0 ? error.name : "Error"
++		};
++		if ("code" in error && typeof error.code === "string" && error.code.length > 0) {
++			out.errorCode = error.code;
++		}
++		return out;
++	}
++	return { errorName: typeof error };
++}
+diff --git a/next-src-6d11c44/src/composition/container.ts b/next-src-6d11c44/src/composition/container.ts
+index 16ba71c..bc9b393 100644
+--- a/next-src-6d11c44/src/composition/container.ts
++++ b/next-src-6d11c44/src/composition/container.ts
+@@ -7,6 +7,7 @@ import { refusingSessionOwnership } from "../application/ports/memory-repository
+ import { InMemoryTaskQueue } from "../infrastructure/queue/in-memory-queue.js";
+ import { SystemClock } from "../infrastructure/time/system-clock.js";
+ import { ConsoleLogger } from "../infrastructure/logging/console-logger.js";
++import { summarizeError } from "../application/ports/logger.js";
+ import { InMemoryAudit } from "../infrastructure/logging/in-memory-audit.js";
+ import { UnconfiguredEmbedding } from "../infrastructure/embedding/unconfigured.js";
+ import { UnconfiguredLanguageModel } from "../infrastructure/llm/unconfigured.js";
+@@ -73,7 +74,12 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 		new InMemoryTaskQueue({
+ 			concurrency: config.queue.concurrency,
+ 			onError: (task, error) => {
+-				log.error("queue.task.failed", { task: task.name, message: error instanceof Error ? error.message : String(error) });
++				/*
++				 * E-04：不得输出原始 error.message / String(error) / 异常对象
++				 * （异常消息可能夹带原文、身份或路径）。只记录安全分类字段，
++				 * 日志级别与任务失败语义（submit reject 原异常）保持不变。
++				 */
++				log.error("queue.task.failed", { task: task.name, ...summarizeError(error) });
+ 			}
+ 		});
+ 
+diff --git a/next-src-6d11c44/src/host/dsh/logger-adapter.ts b/next-src-6d11c44/src/host/dsh/logger-adapter.ts
+index eec4ef3..174f585 100644
+--- a/next-src-6d11c44/src/host/dsh/logger-adapter.ts
++++ b/next-src-6d11c44/src/host/dsh/logger-adapter.ts
+@@ -1,5 +1,5 @@
+ import type { Context } from "@deepseek-ai/cordis";
+-import type { Logger, LogFields } from "../../application/ports/logger.js";
++import { redactLogFields, type Logger, type LogFields } from "../../application/ports/logger.js";
+ 
+ /**
+  * 宿主 logger → 应用 logger 的适配。
+@@ -7,13 +7,19 @@ import type { Logger, LogFields } from "../../application/ports/logger.js";
+  * 这是 Host Adapter 存在的理由之一：cordis 的 `LoggerMethod` 是
+  * `(format: any, ...param: any[]) => void`（printf 风格），应用层要的是
+  * `(event, fields)`。适配放在这里，业务代码就永远不需要知道 printf 占位符。
++ *
++ * E-03：宿主 logger 拿到的是**已脱敏**的 fields——与 `ConsoleLogger` 共用
++ * `application/ports/logger.ts` 的同一套规则（顶层/嵌套敏感键、Error 对象、
++ * 循环引用），避免 `hostLogger` 把原始 fields 直接 `%o` 给宿主绕过脱敏。
++ * 脱敏失败时按原有语义吞掉日志错误，不影响业务。
+  */
+ export function hostLogger(ctx: Context, name: string): Logger {
+ 	const base = ctx.logger(name);
+ 	const emit = (level: "debug" | "info" | "warn" | "error", event: string, fields?: LogFields): void => {
+ 		try {
+-			if (fields === undefined) base[level](event);
+-			else base[level](`${event} %o`, fields);
++			const safe = redactLogFields(fields);
++			if (safe === undefined) base[level](event);
++			else base[level](`${event} %o`, safe);
+ 		} catch {
+ 			/* 日志自身失败不得影响业务；宿主 logger 在关停阶段可能已经失效。 */
+ 		}
+diff --git a/next-src-6d11c44/src/infrastructure/logging/console-logger.ts b/next-src-6d11c44/src/infrastructure/logging/console-logger.ts
+index 0d9309b..4efea4a 100644
+--- a/next-src-6d11c44/src/infrastructure/logging/console-logger.ts
++++ b/next-src-6d11c44/src/infrastructure/logging/console-logger.ts
+@@ -1,4 +1,4 @@
+-import type { Logger, LogFields } from "../../application/ports/logger.js";
++import { redactLogFields, type Logger, type LogFields } from "../../application/ports/logger.js";
+ 
+ /**
+  * 控制台 logger：一行一个 JSON 对象，写 stderr。
+@@ -6,21 +6,10 @@ import type { Logger, LogFields } from "../../application/ports/logger.js";
+  * 为什么不用 `console.log` 拼字符串：诊断字段（通道数、耗时、错误码）必须能被
+  * 机器读。旧版 `memory_doctor` 的输出是人读的文本，出问题时只能靠 grep。
+  *
+- * 脱敏：`fields` 由调用方给，但这里再挡一层——键名命中 `text` / `body` / `query`
+- * 的值一律替换成 `[redacted:length]`。这一层不是万能的（嵌套对象里的同名键挡不住），
+- * 所以真正的规则是"调用方不要传原文"，这里只是最后一道便宜的保险。
++ * 脱敏：`fields` 由调用方给，但这里再挡一层——统一走 `logger.ts` 的
++ * `redactLogFields`（顶层/嵌套敏感键、Error 对象、循环引用）。这一层仍然不是
++ * 万能的，所以真正的规则是"调用方不要传原文"，这里只是最后一道便宜的保险。
+  */
+-const SENSITIVE_KEYS = new Set(["text", "body", "query", "prompt", "content", "secret", "token", "key"]);
+-
+-function scrub(fields: LogFields | undefined): LogFields | undefined {
+-	if (fields === undefined) return undefined;
+-	const out: Record<string, unknown> = {};
+-	for (const [key, value] of Object.entries(fields)) {
+-		out[key] = SENSITIVE_KEYS.has(key.toLowerCase()) && typeof value === "string" ? `[redacted:${value.length}]` : value;
+-	}
+-	return out;
+-}
+-
+ export class ConsoleLogger implements Logger {
+ 	readonly #level: number;
+ 	readonly #name: string;
+@@ -45,7 +34,13 @@ export class ConsoleLogger implements Logger {
+ 
+ 	#write(level: "debug" | "info" | "warn" | "error", event: string, fields?: LogFields): void {
+ 		if ({ debug: 10, info: 20, warn: 30, error: 40 }[level] < this.#level) return;
+-		const line = JSON.stringify({ at: new Date().toISOString(), level, name: this.#name, event, fields: scrub(fields) });
++		const line = JSON.stringify({
++			at: new Date().toISOString(),
++			level,
++			name: this.#name,
++			event,
++			fields: redactLogFields(fields)
++		});
+ 		process.stderr.write(`${line}\n`);
+ 	}
+ }
+diff --git a/next-src-6d11c44/test/logging.test.mjs b/next-src-6d11c44/test/logging.test.mjs
+new file mode 100644
+index 0000000..b1be81d
+--- /dev/null
++++ b/next-src-6d11c44/test/logging.test.mjs
+@@ -0,0 +1,220 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { ConsoleLogger } from '../dist/infrastructure/logging/console-logger.js';
++import { redactLogFields, summarizeError, SENSITIVE_LOG_KEYS } from '../dist/application/ports/logger.js';
++import { hostLogger } from '../dist/host/dsh/logger-adapter.js';
++import { createLoomNext, defaultLoomConfig, Unauthorized } from '../dist/index.js';
++
++function fakeHostCtx() {
++	const calls = [];
++	const ctx = {
++		logger(name) {
++			const record = (level) => (format, ...params) => calls.push({ name, level, format, params });
++			return { debug: record('debug'), info: record('info'), warn: record('warn'), error: record('error') };
++		}
++	};
++	return { ctx, calls };
++}
++
++test('日志脱敏：顶层与嵌套敏感字段统一替换为 [redacted:length]，且不修改入参', () => {
++	assert.equal(SENSITIVE_LOG_KEYS.has('text'), true);
++	const input = {
++		text: '用户原始原话',
++		task: 'maintenance',
++		nested: { token: 'sk-secret', ok: 1 },
++		list: [{ prompt: 'raw prompt' }, { keep: 'safe' }],
++		deep: { deeper: { body: 'body-secret' } }
++	};
++	const out = redactLogFields(input);
++	assert.equal(out.text, '[redacted:6]');
++	assert.equal(out.task, 'maintenance');
++	assert.equal(out.nested.token, '[redacted:9]');
++	assert.equal(out.nested.ok, 1);
++	assert.equal(out.list[0].prompt, '[redacted:10]');
++	assert.equal(out.list[1].keep, 'safe');
++	assert.equal(out.deep.deeper.body, '[redacted:11]');
++	assert.equal(input.text, '用户原始原话', '不得修改调用方原对象');
++	assert.equal(input.nested.token, 'sk-secret');
++	assert.equal(redactLogFields(undefined), undefined);
++});
++
++test('日志脱敏：异常消息字段与 Error 对象不输出原文/堆栈，保留安全分类', () => {
++	const error = new Unauthorized('无权访问 alice 的记忆：SELECT * FROM l0');
++	const out = redactLogFields({
++		message: '数据库错误：原文=秘密',
++		error,
++		nested: { error: new Error('nested secret value') }
++	});
++	const serialized = JSON.stringify(out);
++	for (const raw of ['秘密', 'alice', 'SELECT', 'nested secret value', 'stack']) {
++		assert.equal(serialized.includes(raw), false, `脱敏结果不得包含 ${raw}`);
++	}
++	assert.equal(out.message, `[redacted:${'数据库错误：原文=秘密'.length}]`);
++	assert.equal(out.error.name, 'Unauthorized');
++	assert.equal(out.error.code, 'unauthorized');
++	assert.match(out.error.message, /^\[redacted:\d+\]$/);
++	assert.equal(out.nested.error.name, 'Error');
++	assert.match(out.nested.error.message, /^\[redacted:\d+\]$/);
++
++	// 队列回调等位置使用：只保留 errorName / errorCode，不含 message
++	assert.deepEqual(summarizeError(error), { errorName: 'Unauthorized', errorCode: 'unauthorized' });
++	assert.deepEqual(summarizeError(new Error('raw secret message')), { errorName: 'Error' });
++	assert.deepEqual(summarizeError('raw string error'), { errorName: 'string' });
++	assert.deepEqual(summarizeError({ message: 'secret object' }), { errorName: 'object' });
++});
++
++test('日志脱敏：循环引用与非字符串敏感值不抛错且不泄露', () => {
++	const cyclic = { text: 'secret', keep: 1 };
++	cyclic.self = cyclic;
++	const out = redactLogFields({ cyclic, token: { nested: 'raw-token' } });
++	assert.equal(out.cyclic.text, '[redacted:6]');
++	assert.equal(out.cyclic.keep, 1);
++	assert.equal(out.cyclic.self, '[circular]');
++	assert.equal(out.token, '[redacted]');
++	assert.equal(JSON.stringify(out).includes('raw-token'), false);
++});
++
++test('E-03：hostLogger 的所有级别在写入宿主前统一脱敏（嵌套字段与异常对象）', () => {
++	const { ctx, calls } = fakeHostCtx();
++	const logger = hostLogger(ctx, 'svc');
++	const err = new Error('raw exception message');
++	for (const level of ['debug', 'info', 'warn', 'error']) {
++		logger[level](`evt.${level}`, {
++			text: 'raw user text',
++			nested: { secret: 'sk-live-123' },
++			error: err
++		});
++	}
++	assert.equal(calls.length, 4);
++	assert.deepEqual(calls.map((call) => call.level), ['debug', 'info', 'warn', 'error'], '日志级别不变');
++	const joined = JSON.stringify(calls);
++	for (const raw of ['raw user text', 'sk-live-123', 'raw exception message']) {
++		assert.equal(joined.includes(raw), false, `宿主日志不得出现 ${raw}`);
++	}
++	for (const call of calls) {
++		assert.equal(call.name, 'svc');
++		assert.equal(call.format.startsWith('evt.'), true);
++		assert.equal(call.format.endsWith(' %o'), true);
++		const fields = call.params[0];
++		assert.equal(fields.text, '[redacted:13]');
++		assert.equal(fields.nested.secret, '[redacted:11]');
++		assert.equal(fields.error.name, 'Error');
++		assert.match(fields.error.message, /^\[redacted:\d+\]$/);
++	}
++
++	logger.info('plain.event');
++	const plain = calls.at(-1);
++	assert.equal(plain.format, 'plain.event');
++	assert.equal(plain.params.length, 0);
++});
++
++test('E-03：宿主 logger 自身抛错时仍不影响业务（原有错误处理语义不变）', () => {
++	const boom = () => {
++		throw new Error('host logger down');
++	};
++	const ctx = { logger: () => ({ debug: boom, info: boom, warn: boom, error: boom }) };
++	const logger = hostLogger(ctx, 'svc');
++	assert.doesNotThrow(() => logger.error('evt', { text: 'secret' }));
++});
++
++test('ConsoleLogger 复用同一脱敏规则（顶层/嵌套/Error）', () => {
++	const chunks = [];
++	const original = process.stderr.write;
++	process.stderr.write = (chunk) => {
++		chunks.push(String(chunk));
++		return true;
++	};
++	try {
++		const logger = new ConsoleLogger('loom-test', 'debug');
++		logger.info('sample.event', {
++			text: 'raw text',
++			nested: { token: 'tok-123' },
++			error: new Error('boom raw')
++		});
++	} finally {
++		process.stderr.write = original;
++	}
++	assert.equal(chunks.length, 1);
++	const line = JSON.parse(chunks[0]);
++	const serialized = JSON.stringify(line);
++	for (const raw of ['raw text', 'tok-123', 'boom raw']) {
++		assert.equal(serialized.includes(raw), false, `控制台日志不得出现 ${raw}`);
++	}
++	assert.equal(line.fields.text, '[redacted:8]');
++	assert.equal(line.fields.nested.token, '[redacted:7]');
++	assert.equal(line.fields.error.name, 'Error');
++	assert.match(line.fields.error.message, /^\[redacted:\d+\]$/);
++});
++
++function captureLogger() {
++	const entries = [];
++	return {
++		entries,
++		logger: {
++			debug: (event, fields) => entries.push({ level: 'debug', event, fields }),
++			info: (event, fields) => entries.push({ level: 'info', event, fields }),
++			warn: (event, fields) => entries.push({ level: 'warn', event, fields }),
++			error: (event, fields) => entries.push({ level: 'error', event, fields })
++		}
++	};
++}
++
++test('E-04：队列失败回调不输出原始异常消息或异常对象，保留安全诊断与失败语义', async () => {
++	const capture = captureLogger();
++	const loom = createLoomNext(defaultLoomConfig(), { logger: capture.logger });
++	const sensitive = '用户原文 secret-token-xyz /home/shaoz/private.db';
++	const taskError = new Error(sensitive);
++	taskError.code = 'E_BOOM';
++	try {
++		loom.runtime.start();
++		const promise = loom.services.queue.submit({
++			name: 'maintenance.reindex',
++			run: async () => {
++				throw taskError;
++			}
++		});
++		await assert.rejects(promise, (error) => error === taskError, '任务失败仍按原异常 reject（语义不变）');
++		await loom.services.queue.drain(1000);
++
++		const failed = capture.entries.filter((entry) => entry.event === 'queue.task.failed');
++		assert.equal(failed.length, 1);
++		assert.equal(failed[0].level, 'error', '日志级别不变');
++		assert.equal(failed[0].fields.task, 'maintenance.reindex');
++		assert.equal('message' in failed[0].fields, false, '不得再记录原始 message 字段');
++		assert.equal('error' in failed[0].fields, false, '不得记录异常对象本身');
++		assert.equal(failed[0].fields.errorName, 'Error');
++		assert.equal(failed[0].fields.errorCode, 'E_BOOM');
++		const serialized = JSON.stringify(capture.entries);
++		for (const raw of ['secret-token-xyz', 'private.db', '用户原文']) {
++			assert.equal(serialized.includes(raw), false, `队列失败日志不得泄露 ${raw}`);
++		}
++	} finally {
++		await loom.dispose();
++	}
++});
++
++test('E-04：队列失败回调对非 Error 抛出不输出原始值', async () => {
++	const capture = captureLogger();
++	const loom = createLoomNext(defaultLoomConfig(), { logger: capture.logger });
++	try {
++		loom.runtime.start();
++		const promise = loom.services.queue.submit({
++			name: 'maintenance.non-error',
++			run: async () => {
++				throw 'raw-string-secret-42';
++			}
++		});
++		await assert.rejects(promise, (error) => error === 'raw-string-secret-42');
++		await loom.services.queue.drain(1000);
++		const failed = capture.entries.filter((entry) => entry.event === 'queue.task.failed');
++		assert.equal(failed.length, 1);
++		assert.equal(failed[0].level, 'error');
++		assert.equal(failed[0].fields.task, 'maintenance.non-error');
++		assert.equal(failed[0].fields.errorName, 'string');
++		assert.equal('message' in failed[0].fields, false);
++		const serialized = JSON.stringify(capture.entries);
++		assert.equal(serialized.includes('raw-string-secret-42'), false);
++	} finally {
++		await loom.dispose();
++	}
++});
