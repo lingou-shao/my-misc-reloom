@@ -188,7 +188,7 @@ interface EvidenceCard {
 
 - **P2-A（本轮）**：阀门纯逻辑 + 端口 + 单测（`plan/select/render/compile` + heuristic token counter）。
 - **P2-B（2026-12-18 已交付）**：v12 只读证据读取 + 3 个召回通道（lexical / due / entity-aggregate）+ 最近对话（`EvidenceReader.recentTurns`）+ 容器接线 + 配置预算 2100 + 新单测（`test/retrieval.test.mjs`）。
-- **P2-C**：基准适配器（阶段 A）跑到开发集读数；根据读数决定 `R-08` 语义通道是否启动。
+- **P2-C（2026-12-18 已交付适配器与离线读数）**：仓外 `bench-p2c/`（`loom-valve`：旧引擎写入 + 新阀门只读编译；`turn` 连续断言；`used_turns` 只取编译结果；快照复用 `work-live.db`）；自检 12/12；官方 dev 泄漏哨兵 0/24；无密钥离线 dev 检索面读数（主榜 797 题 token 中位 1752/P95 1996、evidence any 42.8%/all 19.7%；自然 tier A 76 题 X reached 16.7%、X4 7.7%）；**官方 A/S 被缺 `BENCH22_DEEPSEEK_KEY_FILE` 阻塞**。读数定位：`due_day` 2.3% 根因是旧引擎到期窗口在 `l0_due`（`facts` 日期列为空），P3 需接 `l0_due`/修 `duePrecision`；implicit/X 语义缺口成立但 `R-08` 按原文等官方 A/S 再决定。
 - **P3**：写入/整理/抽取与 `duePrecision` 修复（阶段 B）；**P4**：宿主提示块/工具文本渲染继续复用编译器（不再与 P2 混）。
 - P5/P6/P8 原顺序不变；`R-01` 由 `R-08` 给出重开条件（先出无向量读数）。
 

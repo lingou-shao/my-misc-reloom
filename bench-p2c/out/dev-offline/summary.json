@@ -1,0 +1,174 @@
+{
+ "generated_at": "2026-12-18T21:59:20",
+ "system": "loom-valve",
+ "mode": "offline-retrieval-only (no answer/judge model calls)",
+ "main_dev": {
+  "n_items": 797,
+  "n_with_evidence": 628,
+  "evidence_hit_any_pct": 42.8,
+  "evidence_hit_all_pct": 19.7,
+  "tokens": {
+   "median": 1752,
+   "p95": 1996,
+   "max": 2000,
+   "mean": 1641.0
+  },
+  "degraded_items": 0,
+  "leak_items": 0,
+  "by_probe_type": {
+   "implicit": {
+    "n": 296,
+    "with_evidence": 295,
+    "evidence_hit_any_pct": 39.0,
+    "evidence_hit_all_pct": 13.6,
+    "tokens_median": 1869,
+    "tokens_p95": 1997
+   },
+   "legacy": {
+    "n": 165,
+    "with_evidence": 0,
+    "evidence_hit_any_pct": null,
+    "evidence_hit_all_pct": null,
+    "tokens_median": 1473,
+    "tokens_p95": 1995
+   },
+   "regular": {
+    "n": 106,
+    "with_evidence": 106,
+    "evidence_hit_any_pct": 52.8,
+    "evidence_hit_all_pct": 32.1,
+    "tokens_median": 1765,
+    "tokens_p95": 1996
+   },
+   "premise_twin": {
+    "n": 56,
+    "with_evidence": 56,
+    "evidence_hit_any_pct": 89.3,
+    "evidence_hit_all_pct": 58.9,
+    "tokens_median": 1732,
+    "tokens_p95": 1994
+   },
+   "due_day": {
+    "n": 45,
+    "with_evidence": 43,
+    "evidence_hit_any_pct": 2.3,
+    "evidence_hit_all_pct": 0.0,
+    "tokens_median": 1716,
+    "tokens_p95": 1993
+   },
+   "no_due_control": {
+    "n": 43,
+    "with_evidence": 43,
+    "evidence_hit_any_pct": 0.0,
+    "evidence_hit_all_pct": 0.0,
+    "tokens_median": 1686,
+    "tokens_p95": 1991
+   },
+   "date_key": {
+    "n": 27,
+    "with_evidence": 27,
+    "evidence_hit_any_pct": 66.7,
+    "evidence_hit_all_pct": 25.9,
+    "tokens_median": 1491,
+    "tokens_p95": 1979
+   },
+   "aggregate": {
+    "n": 24,
+    "with_evidence": 24,
+    "evidence_hit_any_pct": 50.0,
+    "evidence_hit_all_pct": 4.2,
+    "tokens_median": 1976,
+    "tokens_p95": 1999
+   },
+   "time_twin": {
+    "n": 14,
+    "with_evidence": 14,
+    "evidence_hit_any_pct": 42.9,
+    "evidence_hit_all_pct": 35.7,
+    "tokens_median": 1427,
+    "tokens_p95": 1993
+   },
+   "condition_control": {
+    "n": 11,
+    "with_evidence": 10,
+    "evidence_hit_any_pct": 40.0,
+    "evidence_hit_all_pct": 30.0,
+    "tokens_median": 1634,
+    "tokens_p95": 1969
+   },
+   "condition_twin": {
+    "n": 10,
+    "with_evidence": 10,
+    "evidence_hit_any_pct": 70.0,
+    "evidence_hit_all_pct": 10.0,
+    "tokens_median": 1467,
+    "tokens_p95": 2000
+   }
+  },
+  "by_persona": {
+   "M01": {
+    "n": 411,
+    "tokens_median": 1379,
+    "evidence_hit_any_pct": 50.5
+   },
+   "M02": {
+    "n": 386,
+    "tokens_median": 1976,
+    "evidence_hit_any_pct": 35.6
+   }
+  }
+ },
+ "natural_dev_tierA": {
+  "n_tierA": 76,
+  "tierA_note": "tier B（19/95 的 dev 探针）依赖现场模型回复，离线未跑",
+  "x_diagnostics_offline": {
+   "n_X": 30,
+   "needed_memory_reached_model_pct": 16.7,
+   "n_reached": 5,
+   "X4": {
+    "n": 13,
+    "reached_pct": 7.7
+   }
+  },
+  "terms_absent_items": 35,
+  "leak_items": 0,
+  "degraded_items": 0,
+  "by_class": {
+   "H": {
+    "n": 12,
+    "needed_reached_pct": 66.7,
+    "terms_absent_items_pct": 66.7,
+    "tokens_median": 1668
+   },
+   "N0": {
+    "n": 6,
+    "needed_reached_pct": 0.0,
+    "terms_absent_items_pct": 0.0,
+    "tokens_median": 1572
+   },
+   "X": {
+    "n": 30,
+    "needed_reached_pct": 16.7,
+    "terms_absent_items_pct": 60.0,
+    "tokens_median": 1731
+   },
+   "Y": {
+    "n": 14,
+    "needed_reached_pct": 21.4,
+    "terms_absent_items_pct": 42.9,
+    "tokens_median": 1263
+   },
+   "Z": {
+    "n": 14,
+    "needed_reached_pct": 7.1,
+    "terms_absent_items_pct": 21.4,
+    "tokens_median": 1745
+   }
+  },
+  "tokens": {
+   "median": 1699,
+   "p95": 1998,
+   "max": 2000
+  }
+ }
+}
