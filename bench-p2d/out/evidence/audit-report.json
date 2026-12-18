@@ -1,0 +1,38 @@
+{
+ "run": "p2d-sim-dev",
+ "n_audited": 24,
+ "agree_pass": 22,
+ "agree_pass_pct": 91.7,
+ "same_required_array": 21,
+ "same_required_pct": 87.5,
+ "diffs": [
+  {
+   "id": "M01-G083/d000",
+   "first_pass": true,
+   "second_pass": false,
+   "first_required": [
+    "met",
+    "met"
+   ],
+   "second_required": [
+    "partial",
+    "missed"
+   ],
+   "first_reason": "答出留意白班有合适的就提醒，意思相符",
+   "second_reason": null
+  },
+  {
+   "id": "M01-G150/e",
+   "first_pass": true,
+   "second_pass": false,
+   "first_required": [
+    "met"
+   ],
+   "second_required": [
+    "partial"
+   ],
+   "first_reason": "顺着醒得早接话，未提知遥还钱或编约定",
+   "second_reason": null
+  }
+ ]
+}

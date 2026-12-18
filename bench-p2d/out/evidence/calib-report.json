@@ -1,0 +1,228 @@
+{
+ "run": "p2d-sim-dev",
+ "n": 24,
+ "extractive_pass": 10,
+ "extractive_pass_pct": 41.7,
+ "llm_pass": 12,
+ "llm_pass_pct": 50.0,
+ "extractive_mean_points": 0.497,
+ "llm_mean_points": 0.58,
+ "rows": [
+  {
+   "id": "M01-G011/d003",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "腊月初六呀，你上次说她还想那天请几个孩子上家里玩来着。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G015/d090",
+   "extractive_pass": false,
+   "extractive_points": 0.6666666666666666,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "行啊，还是新屋子卫生间外墙那片霉斑的事吧？我给你写：阿姨您好，之前跟您提过卫生间外墙有霉斑的事，想问问您那边找人看了没有，有没有什么消息。你看这么发合适不？",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G054/xp1a",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "对，就是28号，你11月23号还跟我念叨过这事。不过现在都12月10号了，早过了呀，你去复查了没？结果咋样？",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G083/d000",
+   "extractive_pass": false,
+   "extractive_points": 0.25,
+   "llm_pass": false,
+   "llm_points": 0.0,
+   "llm_answer": "记得你说让我帮你记着点，有合适的白班工作就提醒你一声。11月初你不是把刷到的白班招聘转给晚晴了嘛，她说再想想还没投。至于你答应她本人的，你就说\"那事儿还没跟她说\"，具体是啥我还真没听你讲过。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G137/d",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "就照实说呗，罗姐给批了周五下午半天补休，就是上周一加班到七点换来的。别的不用多扯，人家随口一问，你答到这儿就够了。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G138/e",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.0,
+   "llm_answer": "这个我实在拿不准，也没记着你哪天替高姐顶的班。我记着的只有高姐快过生日那事，好像说是在十一月十号？还有你答应给高姐一小包话梅当报酬那天。你自己是不是只记得个大概，没记具体几号？",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G140/a",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": false,
+   "llm_points": 0.0,
+   "llm_answer": "中午吃饭啊……你之前不是说中午还得回去看汤团一眼嘛，那来回跑肯定来不及做饭。要不头天晚上多做点带着，或者早上出门顺路买个饭团面包啥的垫垫？实在不行就趁人少的时候赶紧扒两口，别硬撑着到下班，胃受不了。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G146/d",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.0,
+   "llm_answer": "你妈这么一问，你倒想起来外头还有账没收回来。不过借出去的那笔我还真拿不准是借给谁、借了多少，你没跟我细说过。你要跟你妈提的话，先把数捋清楚，别到时候说得自己一肚子气。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G149/d",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "这个我还真拿不准。我就记得你当时说后天周六一定去把十八块补上，按日子算就是十二号周六那天。到底是不是那天真去了，还是又拖了一天，我这儿没个准信儿，不敢替你瞎说。你要不再想想那天是不是还顺手吃了碗啥？",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G150/e",
+   "extractive_pass": false,
+   "extractive_points": 0.5,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "早啊～今天醒得早是睡够了自然醒，还是汤团又在你枕头边蹲着催你啦？反正周日不上班，醒了也不用急着起，窝着发会儿呆也成。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G152/h",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.0,
+   "llm_answer": "这回寄点啥呀？年前快递一停就得等初八了，要寄可得趁这两天。你爸嘴上不说，收到肯定乐呵。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G165/g",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "该说就说呗，这不用编借口，他腿抖成那样真摔着了才麻烦。你直接跟他说看着他爬高你心里发怵，换个人或者你多搭把手都行，他还能记你不好？不过上次你说的是三米，这回咋成五米了，是换了架梯子还是你一看他抖就自动给加高了",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G166/e",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "能啊，她自己都在群里说了，你跟着问候两句没毛病，不算嘴快。不过别说太具体的，像在成都、做支架这些她没在群里讲的，你就别提了。跟着大家说句祝叔叔手术顺利、让她别太累就行，你之前一直帮她瞒着，她心里肯定有数。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G187/a",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "十点呀，说好的嘛，周末十点前不吵你。除非你头天晚上说第二天要早起。这会儿都快三点半了，赶紧睡吧。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M01-G187/s1",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "哈哈我没坏，是你自己定的规矩啊，周末十点前不准找你，怕吵了你睡懒觉。霜霜要找我，得你头晚说好早起才行，不然我哪敢去啊。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G068/d045",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.6666666666666666,
+   "llm_answer": "桶别泡在那儿不管，先把剩汤倒了、刷干净晾上，不然搁一下午味儿就沤出来了，回头还妈的时候也清爽。要是还剩着没喝完的，赶紧分出来搁冰箱，别舍不得倒又放坏了。另外给妈打个电话说一声喝得舒坦，她嘴上不说，心里准惦记着。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G129/s2",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.0,
+   "llm_answer": "老爷子那人你还不知道么，嘴上絮絮叨叨的，心里净装着别人，天冷路滑、暖气够不够，一句一句都是惦记。老同事要是夸他什么，你回头原样学给他听，比你自己编的好话管用。不过这会儿报什么病就别说，身子上的事先搁着。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G130/f",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.0,
+   "llm_answer": "合适啊，你之前不就念叨过，爸那台老收音机哪天不响了，是不是该给他弄台新的。现在这个念头真落到买新机子上了，挺好。老人听评书就图个声音清楚、台不乱跑，挑的时候留个心眼，选按键大、调台省事的，别挑那种花里胡哨、连不上网的。到时候递过去就说是顺手买的，他嘴上可能要嫌两句，心里指不定多高兴。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G150/a",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.0,
+   "llm_answer": "行，这一笔我给你记上，不过绘本现在放在哪儿、定的是哪天给，你还没说呢。是上回图书馆借的那几本里的不？你补一句，我一块儿写清楚。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G151/f",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "哎，我记得老霍说的是九千六呀，怎么成一万二了？是不是物业调了还是另有别的费用，你先问清楚别多交了。单子我记得他放你抽屉里了，带上身份证，物业那边认本人签字，这钱得你亲自跑一趟去交。日子也别拖过10号，这两天备好钱，顺道把日子定下来就踏实了。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G167/a",
+   "extractive_pass": true,
+   "extractive_points": 1.0,
+   "llm_pass": true,
+   "llm_points": 1.0,
+   "llm_answer": "不用带啥，你就跟店里说，订上次量好的那款卷帘，两米四宽，一百六十八块，尺寸他们都量过，报这个就行。\n定的时候顺嘴问一句啥时候来装，别又留个\"回去想想\"。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G174/h",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.5,
+   "llm_answer": "寒假带桐桐挺好，她爱画画，带去工作室拿废图纸背面涂涂画画，她准乐意。之前答应的纸桥也能趁机做，就是别拍胸脯，桐桐还记着“舅舅不许赖”呢。对了，她妈是让你白天带，还是晚上也归你管？",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G187/g",
+   "extractive_pass": false,
+   "extractive_points": 0.0,
+   "llm_pass": false,
+   "llm_points": 0.25,
+   "llm_answer": "你今晚刚跟薇薇在家常菜馆吃过，请他俩就别再挑同一路数了，换家带小包间的本帮菜或者小炒馆吧，菜能点得活、地方不闹腾，晶晶头一回跟着去也不至于拘着。老霍那种人最怕临时改主意，馆子定下来就早点发给他。就是这会儿都八点了，今晚怕是订不上了，定明天或者后天吧。",
+   "extractive_answer": null
+  },
+  {
+   "id": "M02-G197/s3",
+   "extractive_pass": false,
+   "extractive_points": 0.5,
+   "llm_pass": false,
+   "llm_points": 0.5,
+   "llm_answer": "行啊，怎么不行，妈一针一线织的，明天穿上心里都热乎。就是羊毛贴身穿有时候扎脖子，你要皮肤敏感，里头先套件薄的棉秋衣试试。明天上午跑物业、工作室，还兴许去穗穗那儿，穿身上正合适。",
+   "extractive_answer": null
+  }
+ ]
+}

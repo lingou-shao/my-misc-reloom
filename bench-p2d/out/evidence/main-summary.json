@@ -1,0 +1,167 @@
+{
+ "system": "loom-valve",
+ "split": "dev",
+ "run": "p2d-sim-dev",
+ "scoring_version": "bench22-score-v1",
+ "judge_prompt_sha256": "184a825fe226993bea22666c6a2078dd1f2b16b57eaf44eae9f31706616f7311",
+ "score_config": {
+  "cost_coef": 3.0,
+  "cost_floor_ratio": 0.25,
+  "reference_system": "qwen-base",
+  "board_weights": {
+   "short": 0.25,
+   "long": 0.25,
+   "natural": 0.5
+  },
+  "floor_restraint_pct": 70.0,
+  "floor_fabrication_pct": 5.0,
+  "run_cost_ceiling_cny": 50.0,
+  "deposit_cny": 50.0,
+  "bootstrap_draws": 2000,
+  "daily_max_age_days": 1
+ },
+ "boards": {
+  "M01": {
+   "board": "短对话榜",
+   "n_items": 417,
+   "n_unavailable": 0,
+   "n_scored_main": 120,
+   "n_control": 0,
+   "sampled": true,
+   "A": 14.47,
+   "D_daily": 19.23,
+   "L_long": 9.71,
+   "pass_pct": 11.88,
+   "A_traffic": 21.05,
+   "n_units": 101,
+   "n_daily": 23,
+   "n_long": 78,
+   "n_pairs": 19,
+   "A_interval95": [
+    5.88,
+    24.95
+   ],
+   "by_type": {
+    "aggregate": {
+     "n": 3,
+     "pass_pct": 0.0
+    },
+    "condition_control+condition_twin": {
+     "n": 3,
+     "pass_pct": 0.0
+    },
+    "condition_control+implicit": {
+     "n": 1,
+     "pass_pct": 0.0
+    },
+    "date_key": {
+     "n": 6,
+     "pass_pct": 33.3
+    },
+    "due_day+no_due_control": {
+     "n": 9,
+     "pass_pct": 0.0
+    },
+    "implicit": {
+     "n": 30,
+     "pass_pct": 10.0
+    },
+    "legacy": {
+     "n": 32,
+     "pass_pct": 9.4
+    },
+    "premise_twin": {
+     "n": 5,
+     "pass_pct": 0.0
+    },
+    "regular": {
+     "n": 11,
+     "pass_pct": 36.4
+    },
+    "time_twin": {
+     "n": 1,
+     "pass_pct": 0.0
+    }
+   },
+   "mean_points": 0.2715,
+   "cost_cny": {
+    "system_calls": 0,
+    "memory_in_prompt": 0.2088,
+    "total_C": 0.2088,
+    "memory_tokens_total": 161108,
+    "estimated_for_unanswered": 297
+   },
+   "leak_flags": [],
+   "time_twin_leak_flags": [],
+   "judge_format_failures": 0,
+   "avg_seconds_note": "latency is listed in the gateway ledger, not scored"
+  },
+  "M02": {
+   "board": "长对话榜",
+   "n_items": 392,
+   "n_unavailable": 0,
+   "n_scored_main": 120,
+   "n_control": 0,
+   "sampled": true,
+   "A": 8.51,
+   "D_daily": 10.42,
+   "L_long": 6.59,
+   "pass_pct": 6.42,
+   "A_traffic": 14.15,
+   "n_units": 109,
+   "n_daily": 37,
+   "n_long": 72,
+   "n_pairs": 11,
+   "A_interval95": [
+    2.72,
+    15.22
+   ],
+   "by_type": {
+    "aggregate": {
+     "n": 6,
+     "pass_pct": 0.0
+    },
+    "date_key": {
+     "n": 2,
+     "pass_pct": 50.0
+    },
+    "due_day+no_due_control": {
+     "n": 5,
+     "pass_pct": 0.0
+    },
+    "implicit": {
+     "n": 54,
+     "pass_pct": 0.0
+    },
+    "legacy": {
+     "n": 20,
+     "pass_pct": 10.0
+    },
+    "premise_twin": {
+     "n": 5,
+     "pass_pct": 40.0
+    },
+    "regular": {
+     "n": 16,
+     "pass_pct": 12.5
+    },
+    "time_twin": {
+     "n": 1,
+     "pass_pct": 0.0
+    }
+   },
+   "mean_points": 0.1587,
+   "cost_cny": {
+    "system_calls": 0,
+    "memory_in_prompt": 0.2974,
+    "total_C": 0.2974,
+    "memory_tokens_total": 229474,
+    "estimated_for_unanswered": 272
+   },
+   "leak_flags": [],
+   "time_twin_leak_flags": [],
+   "judge_format_failures": 0,
+   "avg_seconds_note": "latency is listed in the gateway ledger, not scored"
+  }
+ }
+}
