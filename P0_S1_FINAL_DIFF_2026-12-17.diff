@@ -1,0 +1,3182 @@
+diff --git a/snapshot/README.md b/snapshot/README.md
+new file mode 100644
+index 0000000..a6c1516
+--- /dev/null
++++ b/snapshot/README.md
+@@ -0,0 +1,120 @@
++# P0 行为快照工具（`snapshot/`）
++
++本目录是 `P0_BEHAVIOR_SNAPSHOT_SPEC_2026-12-17.md` 的落地实现，用于把旧版
++`dsh-memory-loom`（0.2.79，`lib/index.js` sha256 `8deddd2b…`）的外部可观察行为固化为可重复生成的金标准。
++它是测试基准（oracle），不锁实现：只比较返回文本、提示块文本与写后数据表状态。
++
++状态：**P0-1 候选（`goldenVersion: "candidate"`）**。冻结为 v1 与白名单签认（`G-03`）属 P0-2。
++
++## 目录
++
++```
++snapshot/
++  README.md              本文件
++  record.mjs             录制入口（只读使用旧版 lib/index.js 与 fixture，写 golden 目录）
++  verify.mjs             回放/校验入口
++  allowlist.json         有意差异白名单草稿（P0-1 全部待 G-03 签认，未签不放行）
++  adapters/
++    legacy.mjs           旧版插件适配（fake Cordis 宿主 + LLM 桩；不启定时器、不联网）
++    next.mjs             新版适配占位（P0-1 调用即抛 SNAPSHOT_NEXT_UNAVAILABLE）
++  lib/
++    clock.mjs            固定时钟（Date.now / new Date() -> 2026-01-15T04:00:00.000Z）
++    fs-shim*.mjs         仅对旧版 bundle 的 node:fs stat 时间钉死（doctor 展示 mtime）
++    llm-stub.mjs         确定性 LLM 桩（固定文本；请求记入 llmCalls）
++    runner.mjs           单用例执行、临时副本、输出归一化、effects dump
++    util.mjs             sha256 / 规范 JSON / 文件工具
++  cases/cases.json       固定用例集（T1 45 + T2 4 + T5 7 = 56）
++  fixture/
++    base.db              冻结 v12 fixture（sha256 7dcf2c30…，user_version 12，合成数据）
++    seed.mjs             确定性 fixture 生成脚本
++    README.md            来源、脱敏声明、覆盖形状
++  golden/                候选金标准（record.mjs 生成）
++    manifest.json        用例索引 + 哈希 + 固定环境 + 归一化规则
++    prompt-surface.json  T5 提示块注册元数据（kind/order/required/concat 顺序）
++    search-sequences.json T3 结构化搜索结果序列（按 caseId；从返回文本抽取，原文同时在 output.txt）
++    cases/<id>/output.txt | thrown.json | result.json | effects.json
++```
++
++## 固定环境
++
++| 项 | 值 |
++|---|---|
++| 时钟 | `2026-01-15T04:00:00.000Z`（Asia/Shanghai 12:00），由 `lib/clock.mjs` 替换 `Date` 固定 |
++| 时区 / locale | `Asia/Shanghai` / `zh`（`process.env.TZ` + 用例 config 兜底） |
++| fixture 文件 stat 时间 | `FIXED_CLOCK_MS - 1h` = `2026-01-15T03:00:00.000Z`（Asia/Shanghai 11:00），经仅对旧版 bundle 生效的 `node:fs` loader hook 钉死（供 `memory_doctor` 展示 mtime） |
++| 旧版入口 | 命令行 `--legacy <旧仓库>/lib/index.js`，读取 sha256 写入 manifest |
++| 宿主 | 最小 Cordis 式 fake ctx（`systemPrompt.section/context`、`tools`、`on`、`effect`、`logger`、`get("llm")`）；不提供 `ctx.provide`（doctor 固定显示 `unsupported-host`）；60s `setInterval` 被捕获不启动 |
++| LLM | `lib/llm-stub.mjs` 固定桩，记录每次请求到 `result.json.llmCalls`（本批用例均未触发模型调用，`[]`） |
++
++## 用法（在 `snapshot/` 的上级目录，即工作树根执行）
++
++```bash
++# 录制候选金标准
++node snapshot/record.mjs --legacy <旧仓库>/lib/index.js
++
++# 连跑两次并逐字节比较（确定性检查）
++node snapshot/record.mjs --legacy <旧仓库>/lib/index.js --out <tmp>/snap-a
++node snapshot/record.mjs --legacy <旧仓库>/lib/index.js --out <tmp>/snap-b
++# 比较 snap-a 与 snap-b 全部文件（含 manifest.json）
++
++# 验证旧版自身（必须 0 差异）
++node snapshot/verify.mjs --impl <旧仓库>/lib/index.js
++
++# 分阶段验证（只跑本批承诺覆盖的用例，其余显示 pending）
++node snapshot/verify.mjs --impl <旧仓库>/lib/index.js --only T1-SRCH-01,T1-EXP-09
++
++# 将来验证新版（adapter 模块，.mjs；占位模块在 P0-1 会直接报错）
++node snapshot/verify.mjs --impl snapshot/adapters/next.mjs --only <caseIds...>
++```
++
++`record.mjs` 选项：`--legacy`（必填）、`--fixture`、`--cases`、`--allowlist`、`--out`（默认 `snapshot/golden`）。
++`verify.mjs` 选项：`--impl`（必填）、`--golden`、`--allowlist`、`--fixture`、`--cases`、`--only`（逗号分隔或重复）。
++`--impl` 以 `.mjs` 结尾且导出 `createSnapshotAdapter` 时按新版 adapter 处理，否则按旧版 bundle 入口处理。
++`verify.mjs` 退出码：`0` 全选用例通过或白名单放行；`1` 存在未放行差异 / 全量运行仍有 `allowed-pending`；`2` 环境或用法错误（含 fixture sha/版本不匹配、allowlist 相对录制后被改）。
++
++## 归一化（只允许一项，写入 manifest）
++
++1. runner 自己创建的运行临时目录绝对路径（反斜杠/正斜杠/JSON 转义三种写法）→ `<TMPDIR>`。
++2. 无其他归一化：不裁剪空白、不统一换行、不改标点/日期/大小写、不重排输出。
++
++fixture 与候选库始终只读取字节（`readFileSync` 复制到临时目录）；SQLite 只打开副本。
++`record` 与 `verify` 在开始/结束都对 fixture 做 sha256 校验，变化即失败。
++
++## 文件格式
++
++- `cases/<id>/output.txt`：返回字符串原始 UTF-8 字节（不 trim）；异常用例不写该文件。
++- `cases/<id>/thrown.json`：仅异常用例，规范 JSON `{name,message}`。
++- `cases/<id>/effects.json`：相对 fixture 基线的产品表变更（按表名、主键排序；仅变更有行）；无变更写 `{"mutated":false}`。
++  产品表列表见 `lib/runner.mjs` `PRODUCT_TABLES`（`identities`、`identity_claims`、`sessions`、`l0`、`l0_due`、`facts`、`preferences`、`events`、`event_facts`、`diary`、`narrative`、`persona_zones`、`persona_overlays`、`persona_history`、`impressions`、`loom_docs`、`loom_hooks`、`loom_links`、`arc_event`、`arc_l0`、`arc_ref`、`arc_tool`、`memory_edges`）。
++- `cases/<id>/result.json`：固定字段 `args, clock, effectsSha256, fixtureSha256, id, layer, llmCalls, outputBytes, outputSha256, status, timezone, tool`（字母序、2 空格、LF）。
++  块用例的 `tool` 记作 `prompt:<blockName>`，`args` 记作 `{block}`。
++  `effectsSha256` 恒为 `effects.json` 字节的 sha256（含 `{"mutated":false}`）。
++- `manifest.json`：`schemaVersion=1`、`goldenVersion="candidate"`、`legacyLibSha256`、`fixtureSha256`、`fixtureUserVersion`、
++  `clock`、`timezone`、`locale`、`nodeVersion`、`normalization`、`allowlistSha256`、`promptSurfaceSha256`、`searchSequencesSha256`、`cases[]`
++  （每项 `id, layer, status, outputSha256, resultSha256, effectsSha256, allowlistRef`，按 id 升序）。无时间戳。
++  `nodeVersion` 为本次录制所用 Node 版本；同 Node 两次录制必须逐字节相同，跨 Node 比较时仅该字段允许不同（其余文件与 manifest 其余字段必须一致）。
++- `prompt-surface.json`：5 个提示块的注册元数据（`name, kind: section|context, order, required, interpolate, concatIndex`）与 `concatOrder`
++  （按声明 `order` 升序、同名次按 name 排序的相对拼接顺序）。
++- `search-sequences.json`：12 条 `memory_search` 用例（返回型）的有序结果序列：每条 `{id, index, kind, line, meta, ref}`，
++  由 `lib/runner.mjs#parseSearchSequence` 从返回文本抽取；`line` 保留原始行文本，同时原文仍逐字保存在 `output.txt`。
++
++## 白名单（`allowlist.json`）
++
++- 每条以 `caseId` 为单位（不允许通配）；字段 `caseId, decisionRef, oldSha256, reason, status`，签认时补 `approvedBy, approvedOn, newExpectedSha256`。
++- 未签（缺 `approvedBy/approvedOn` 或 `oldSha256`）→ 差异一律失败，不放行。
++- 已签但 `newExpectedSha256` 缺失 → 中间批次（带 `--only`）报 `allowed-pending`；全量运行失败（P6 前须补齐）。
++- 已签且 `newExpectedSha256` 等于实际输出哈希（返回用例为 `output.txt` 的 sha256，异常用例为 `thrown.json` 规范 JSON 的 sha256）→ `allowed`；不匹配 → 失败。
++- 草稿条目全部待 `G-03` 签认，详见 `P0_S1_SNAPSHOT_TOOLING_REPORT_*.md`。
++- `allowlist.json` 可按决定签认/更新而无需重录 golden；`manifest.allowlistSha256` 只记录录制当时的版本（溯源用，不参与相等门禁）。
++
++## 更新流程（不手改金标准）
++
++1. 新行为先登记/引用决策表编号 → 2. 更新 `allowlist.json` 条目（含 `newExpectedSha256` 与签认人/日期）→
++3. 用新实现跑 `verify.mjs` 验证 → 4. 需要新版本金标准时重新 `record.mjs` 出 `golden/vNext` 并输出差异报告；`golden/v1` 冻结后不原地改。
++若只是实现替换（P1–P6），内部结构任意改，只要 56 条用例逐字节一致。
++
++## 已知未覆盖 / 不在本工具内
++
++见规格 §9：农历/节气/节日日期、钟点规矩、日记文件镜像、快照备份、`loom_links` 孤儿 gc、人设锁定与 `E-10` overlay 静默丢失、
++混合身份整合全链路（`S-09` 阻塞）、`memory_forget` 恢复→硬删全生命周期、导入多分支、Windows 专属行为（`E-06`）、100+ 配置键（`S-05`）、
++ARC 不可达内部不变量，以及向量/Embedding（`R-01` 暂缓）。快照全绿不等于这些已覆盖。
+diff --git a/snapshot/adapters/legacy.mjs b/snapshot/adapters/legacy.mjs
+new file mode 100644
+index 0000000..f6dea71
+--- /dev/null
++++ b/snapshot/adapters/legacy.mjs
+@@ -0,0 +1,187 @@
++/**
++ * Adapter for the legacy plugin bundle (`lib/index.js` of dsh-memory-loom).
++ *
++ * The bundle's plugin entry is `apply(ctx, config)` over a Cordis-like host
++ * context. This adapter supplies only the host surfaces the plugin declares:
++ * systemPrompt (section/context), session/agent events, the tool registry, a
++ * logger and the store effect. No timers are started and no network is used.
++ *
++ * The fake host deliberately does NOT provide `ctx.provide`, matching the
++ * minimal-host case the legacy e2e harness also exercises (the plugin reports
++ * `unsupported-host` for its optional compaction backend, deterministically).
++ */
++
++import { pathToFileURL } from "node:url";
++import { resolve } from "node:path";
++
++export async function loadLegacyModule(legacyLibPath) {
++  const absolute = resolve(legacyLibPath);
++  return import(pathToFileURL(absolute).href);
++}
++
++export function createLegacyAdapter({ mod, dbPath, config = {}, llm }) {
++  const shared = {
++    sections: new Map(),
++    contexts: new Map(),
++    handlers: new Map(),
++    tools: new Map(),
++    disposers: [],
++  };
++  const logs = [];
++  const timers = [];
++
++  const systemPrompt = {
++    section(spec) {
++      shared.sections.set(spec.name, spec);
++      return () => shared.sections.delete(spec.name);
++    },
++    context(spec) {
++      shared.contexts.set(spec.name, spec);
++      return () => shared.contexts.delete(spec.name);
++    },
++  };
++
++  const ctx = {
++    systemPrompt,
++    on(event, handler) {
++      const list = shared.handlers.get(event) ?? [];
++      list.push(handler);
++      shared.handlers.set(event, list);
++    },
++    effect(factory) {
++      const disposer = factory();
++      if (typeof disposer === "function") shared.disposers.push(disposer);
++    },
++    tools: {
++      register(tool) {
++        shared.tools.set(tool.name, tool);
++      },
++      get(name) {
++        return shared.tools.get(name);
++      },
++    },
++    logger: () => {
++      const record = (level) => (message) => logs.push({ level, message: String(message) });
++      return { warn: record("warn"), info: record("info"), debug: record("debug"), error: record("error") };
++    },
++    get(name, strict = true) {
++      if (name === "llm" && llm !== undefined) return llm;
++      if (strict) throw new Error(`service "${name}" is not available`);
++      return undefined;
++    },
++  };
++
++  const settings = mod.Config({ path: dbPath, ...config });
++
++  /*
++   * The plugin installs one 60-second maintenance interval. Snapshot cases are
++   * synchronous single tool calls; a live interval would only introduce a race
++   * with the recording, so capture it and never start it.
++   */
++  const realSetInterval = globalThis.setInterval;
++  globalThis.setInterval = (callback, ms) => {
++    timers.push({ callback, ms });
++    return 0;
++  };
++  try {
++    mod.apply(ctx, settings);
++  } finally {
++    globalThis.setInterval = realSetInterval;
++  }
++
++  const agents = new Map();
++  const turns = new Map();
++
++  const emit = (event, ...args) => {
++    for (const handler of shared.handlers.get(event) ?? []) handler(...args);
++  };
++
++  const agentOf = (sessionId) => {
++    const id = String(sessionId);
++    let agent = agents.get(id);
++    if (agent === undefined) {
++      agent = { id, ctx: { systemPrompt } };
++      agents.set(id, agent);
++      emit("agent/created", { agent });
++    }
++    return agent;
++  };
++
++  const getBlockSpec = (name, sessionId) => {
++    if (sessionId !== undefined && sessionId !== null) agentOf(sessionId);
++    return shared.sections.get(name) ?? shared.contexts.get(name);
++  };
++
++  return {
++    shared,
++    settings,
++    timers,
++    logs,
++    agentOf,
++    emit,
++    async call(name, args, sessionId) {
++      const tool = shared.tools.get(name);
++      if (tool === undefined) {
++        const error = new Error(`no tool named ${name}`);
++        error.code = "SNAPSHOT_NO_TOOL";
++        throw error;
++      }
++      return tool.execute(args ?? {}, { agent: agentOf(sessionId) });
++    },
++    /**
++     * Read a prompt block the way the host would: call its `text()` getter.
++     * Returns `{ found, text }`; a missing block is an environment error.
++     */
++    block(name, sessionId) {
++      const spec = getBlockSpec(name, sessionId);
++      if (spec === undefined) {
++        const error = new Error(`no prompt block named ${name}`);
++        error.code = "SNAPSHOT_NO_BLOCK";
++        throw error;
++      }
++      return spec.text();
++    },
++    /**
++     * Emit one turn through the session event surface (used by case setup).
++     * Events carry no `seq`, exactly like the legacy e2e harness: L0 capture
++     * works, archive capture is skipped for synthetic setup turns.
++     */
++    turn(sessionId, { user, assistant, at, turn }) {
++      const id = String(sessionId);
++      agentOf(id);
++      const n = turn ?? (turns.get(id) ?? 0) + 1;
++      turns.set(id, n);
++      emit("session/event", { id }, { type: "turn/start", data: { turn: n }, time: at });
++      if (typeof user === "string") {
++        emit("session/event", { id }, {
++          type: "user/message",
++          data: { source: { kind: "user" }, content: [{ type: "text", text: user }] },
++          time: at,
++        });
++      }
++      if (typeof assistant === "string") {
++        emit("session/event", { id }, {
++          type: "assistant/message",
++          data: { turn: n, message: { content: [{ type: "text", text: assistant }] } },
++          time: at + 1000,
++        });
++      }
++      emit("agent/turn-stopping", { agent: agentOf(id) });
++      return { turn: n, at };
++    },
++    toolNames() {
++      return [...shared.tools.keys()];
++    },
++    dispose() {
++      const errors = [];
++      for (const disposer of shared.disposers.splice(0)) {
++        try {
++          disposer();
++        } catch (error) {
++          errors.push(error);
++        }
++      }
++      return errors;
++    },
++  };
++}
+diff --git a/snapshot/adapters/next.mjs b/snapshot/adapters/next.mjs
+new file mode 100644
+index 0000000..3ce7b61
+--- /dev/null
++++ b/snapshot/adapters/next.mjs
+@@ -0,0 +1,26 @@
++/**
++ * Snapshot adapter for the next (rewritten) implementation — P0-1 placeholder.
++ *
++ * Contract expected by snapshot/verify.mjs when `--impl` points to a `.mjs`
++ * adapter module:
++ *
++ *   export async function createSnapshotAdapter({ dbPath, config, llm }) {
++ *     return {
++ *       async call(toolName, args, sessionId) { ... returns string ... },
++ *       block(blockName, sessionId) { ... returns string ... },
++ *       turn(sessionId, { user, assistant, at, turn }) { ... setup steps ... },
++ *       dispose() { ... returns array of disposer errors (empty array when clean) ... },
++ *     };
++ *   }
++ *
++ * The next implementation does not exist yet (P1+); this module intentionally
++ * fails loudly so a verification run against it cannot report false success.
++ */
++
++export async function createSnapshotAdapter() {
++  const error = new Error(
++    "snapshot adapter for the next implementation is not available yet (P0-1 placeholder)",
++  );
++  error.code = "SNAPSHOT_NEXT_UNAVAILABLE";
++  throw error;
++}
+diff --git a/snapshot/allowlist.json b/snapshot/allowlist.json
+new file mode 100644
+index 0000000..e2b8758
+--- /dev/null
++++ b/snapshot/allowlist.json
+@@ -0,0 +1,55 @@
++{
++  "version": 1,
++  "status": "draft-pending-G-03",
++  "note": "白名单草稿（P0-1）：所有条目均未签认（缺 approvedBy/approvedOn），G-03 签认前 verify 不会放行任何差异。每条只针对一个 caseId；newExpectedSha256 在 P0-2 签认时由负责人填写；不允许通配。",
++  "entries": [
++    {
++      "caseId": "T1-EXP-09",
++      "decisionRef": "A-02",
++      "oldSha256": "0386e3631789476ed822b6d9b053f9252ceda01e06729329c583e526c12ae4be",
++      "reason": "跨身份 L0 区间展开：master 会话展开混合会话中 id-lin 的 L0 行 L13 被返回；新版应拒绝/空结果/缺口提示（需在 G-03 引用 A-02 授权范围或补新决定编号）。",
++      "kind": "cross-identity-l0-expand",
++      "status": "draft-pending-G-03"
++    },
++    {
++      "caseId": "T1-EXP-02",
++      "decisionRef": "S-07",
++      "oldSha256": "7b461e6a6c5c951a5a8923e72ae1199eb529a897f85814414a486dc88ebd20d5",
++      "reason": "E 引用展开的完整性/拒绝口径候选（S-07 未定，先登记候选，未签不放行）。",
++      "kind": "ref-behavior-shrink",
++      "status": "draft-pending-G-03"
++    },
++    {
++      "caseId": "T1-EXP-03",
++      "decisionRef": "S-07",
++      "oldSha256": "bc28e7091b82af099abe6e0356d33a76b9ba67b6300b8f7aada7ece3da31c2f2",
++      "reason": "F 引用只返事实文本的旧口径候选（S-07 未定，先登记候选，未签不放行）。",
++      "kind": "ref-behavior-shrink",
++      "status": "draft-pending-G-03"
++    },
++    {
++      "caseId": "T1-EXP-04",
++      "decisionRef": "S-07",
++      "oldSha256": "c086bc054e0e66327952b24f0a307fc835f01cea3efd4b4c508718f49efcdb13",
++      "reason": "F 引用经 loom_links 展开文档的旧口径候选（S-07 未定，先登记候选，未签不放行）。",
++      "kind": "ref-behavior-shrink",
++      "status": "draft-pending-G-03"
++    },
++    {
++      "caseId": "T1-EXP-05",
++      "decisionRef": "S-07",
++      "oldSha256": "369583f198115b175b8f826376d35d74d17769b0a0ce1b468f01cc4244514118",
++      "reason": "T 引用（最近未整理轮次）展开口径候选（S-07 未定，先登记候选，未签不放行）。",
++      "kind": "ref-behavior-shrink",
++      "status": "draft-pending-G-03"
++    },
++    {
++      "caseId": "T1-SRCH-07",
++      "decisionRef": "A-02",
++      "oldSha256": "75c05319031e2e2287c6fe15458d87c871e7ec6bd59066779612099e8540f59e",
++      "reason": "非 master 跨身份查询被旧版拒绝（Error/memory-loom 文案）；新版授权层可能改为 Unauthorized 错误类型/文案。",
++      "kind": "auth-error-shape",
++      "status": "draft-pending-G-03"
++    }
++  ]
++}
+diff --git a/snapshot/cases/cases.json b/snapshot/cases/cases.json
+new file mode 100644
+index 0000000..8801b6a
+--- /dev/null
++++ b/snapshot/cases/cases.json
+@@ -0,0 +1,740 @@
++{
++  "schemaVersion": 1,
++  "description": "P0 行为快照固定用例集（旧版 dsh-memory-loom 0.2.79 外部可观察输出）。层：T1=17 工具逐字返回，T2=记忆块渲染，T5=提示词面。所有用例共用固定时钟 2026-01-15T04:00:00.000Z、时区 Asia/Shanghai、locale zh 与 fixture/base.db 的独立副本。",
++  "fixedEnvironment": {
++    "clock": "2026-01-15T04:00:00.000Z",
++    "clockNote": "Asia/Shanghai 2026-01-15 12:00",
++    "timezone": "Asia/Shanghai",
++    "locale": "zh"
++  },
++  "cases": [
++    {
++      "id": "T1-SRCH-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "香菜" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "中文查询，命中事实/事件/偏好混合结果；eventQuote 默认 0。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "杭州出差" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "查询命中事实 F1、事件 E1 与原话 L1-2，并按类型给出引用标签。",
++      "relatedDecisions": ["S-07"]
++    },
++    {
++      "id": "T1-SRCH-03",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "2800" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "阿拉伯数字查询命中已到期计划 F4。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-04",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "量子力学" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "无命中返回固定文案。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-05",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "用户", "limit": 1 },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "limit=1 截断多命中结果并保留「还要查更多」提示。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-06",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "手冲咖啡", "identity": "id-lin" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "master 显式指定 identity=id-lin 的跨身份查询。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-07",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "香菜", "identity": "master" },
++      "session": "s-lin",
++      "precondition": "fixture 基线（s-lin=id-lin）",
++      "expectMutating": false,
++      "expectedStatus": "thrown",
++      "notes": "非 master 身份指定 identity=master 的跨身份查询被拒绝（异常 name/message 逐字记录）。",
++      "relatedDecisions": ["A-02"]
++    },
++    {
++      "id": "T1-SRCH-08",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "宝石山" },
++      "session": "s-lin",
++      "precondition": "fixture 基线（s-lin=id-lin）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "非 master 会话查询自身身份的事实/事件/原话。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-09",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "临时访客" },
++      "session": "s-wu",
++      "precondition": "fixture 基线（s-wu=id-wu, role=visitor）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "访客身份只返回自身 L0 原话（隔离范围内）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-10",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "外卖备注" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "通过别名/标签命中偏好 P2（「外卖备注」并非正文原词）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-11",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "看房" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "命中未到期计划 F3，输出含相对日期换算与截止日。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SRCH-12",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_search",
++      "args": { "query": "用户", "limit": 20 },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "大 limit 查询覆盖多条事实/偏好/未确认时间计划等混合排序。",
++      "relatedDecisions": ["S-07"]
++    },
++    {
++      "id": "T1-EXP-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "L3" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "展开 L0 原话区间 L3（单行）逐字返回。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-EXP-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "E1" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "展开事件 E1（含事件块与关联事实）。",
++      "relatedDecisions": ["S-07"]
++    },
++    {
++      "id": "T1-EXP-03",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "F2" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "展开事实 F2（只返事实文本，旧版口径）。",
++      "relatedDecisions": ["S-07"]
++    },
++    {
++      "id": "T1-EXP-04",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "F1" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "展开 F1：loom_links 把 ref 指向文档 D1，走文档展开分支。",
++      "relatedDecisions": ["S-07"]
++    },
++    {
++      "id": "T1-EXP-05",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "T" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "展开 T（最近未整理轮次片段）。",
++      "relatedDecisions": ["S-07"]
++    },
++    {
++      "id": "T1-EXP-06",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "A1" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master，arc_ref id=1 含事件 seq 1-6）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "展开 ARC 指针 A1 首段；副作用为更新 arc_ref.last_read_at。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-EXP-07",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "A1", "offset": 120 },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "A1 分页 offset=120 边界，输出续读提示；副作用同 EXP-06。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-EXP-08",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "E999" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "缺失引用返回固定「没有取到」文案。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-EXP-09",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "L13" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master；L13 属 s-mixed 中 id-lin 的行）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "已知旧版缺陷候选：master 会话展开混合会话中他人身份的 L0 行 L13 会被返回；待 G-03 签认白名单。",
++      "relatedDecisions": ["A-02", "S-07"]
++    },
++    {
++      "id": "T1-EXP-10",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_expand",
++      "args": { "ref": "P1" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "展开长期规矩 P1。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-PROF-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_profile",
++      "args": {},
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "完整画像：人设卡、自我叙述、计数与日记目录路径（临时目录归一化）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-PROF-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_profile",
++      "args": {},
++      "session": "s-new",
++      "precondition": "fixture 基线（s-new=id-xin，空会话无记忆）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "空/新人设画像：零计数与占位文案。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-PERS-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_persona",
++      "args": { "action": "view" },
++      "session": "s-lin",
++      "precondition": "fixture 基线（s-lin=id-lin）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "查看人设：含 id-lin 的 overlay（关系）与默认人设卡。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-PERS-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_persona",
++      "args": { "action": "update", "zone": "voice", "text": "说话直接，先说结论再补理由。" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "受控修改人设 voice 区，记录返回文本与 persona_zones 行变更。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-IDENT-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_identity",
++      "args": { "action": "show" },
++      "session": "s-wu",
++      "precondition": "fixture 基线（s-wu=id-wu）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "非 master 身份查看自身身份信息。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-IDENT-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_identity",
++      "args": { "action": "list" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "master 列出全部身份，含 merged_into、pending_review 与待审 claims。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-IDENT-03",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_identity",
++      "args": { "action": "approve", "claimId": 1 },
++      "session": "s-master",
++      "precondition": "fixture 基线（identity_claims id=1 pending）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "master 批准待确认认领 claim#1，记录返回文本与 claims/identities 变更。",
++      "relatedDecisions": ["A-02"]
++    },
++    {
++      "id": "T1-DOC-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_doctor",
++      "args": {},
++      "session": "s-master",
++      "precondition": "fixture 基线（固定统计 mtime=2026-01-15 11:00）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "完整体检输出（计数、引用核对告警、计划统计、宿主能力降级状态）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-ATTR-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_attribution",
++      "args": {},
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "主体归属统计（用户/助手/未确认占比）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-HAND-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_handoff",
++      "args": {},
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "交接卡：人设、关系、锁定规矩、未完成事项与下一步占位。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-EPIS-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_episodes",
++      "args": {},
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "列出全部事件块（固定时间标题、领域、事实数）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-EPIS-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_episodes",
++      "args": { "query": "咖啡" },
++      "session": "s-lin",
++      "precondition": "fixture 基线（s-lin=id-lin）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "按查询过滤事件块（s-lin 命中 E2）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-WRITE-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_write",
++      "args": { "text": "用户下周三下午三点和客户开需求评审会。", "kind": "plan" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "普通写入计划（相对日期在固定时钟下解析），记录新 facts 行及返回编号。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-WRITE-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_write",
++      "args": {
++        "text": "用户喜欢在手冲咖啡里加一小撮盐。",
++        "pinned": true,
++        "tags": ["咖啡", "口味"],
++        "aliases": ["咖啡加盐", "手冲加盐"]
++      },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "带 pinned/tags/aliases 的写入，记录新 facts 行的 tags/alias_tokens 规范化结果。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-FORGET-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_forget",
++      "args": { "id": 2 },
++      "session": "s-master",
++      "precondition": "fixture 基线（facts id=2 存在）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "按 id 软删事实（status=pending_delete 并设 purge_at）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-FORGET-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_forget",
++      "args": { "ref": "P3", "permanent": true },
++      "session": "s-master",
++      "precondition": "fixture 基线（preferences P3 存在）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "按 ref 永久删除长期规矩 P3，记录返回文本与 preferences 行删除。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-SETTLE-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_settle",
++      "args": { "id": 5, "accept": true },
++      "session": "s-master",
++      "precondition": "fixture 基线（facts id=5 带 pendingDue）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "接受「时间待确认」计划的新时间，记录 facts/evidence 变更。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-RESOLVE-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_resolve",
++      "args": { "id": 4, "outcome": "done", "note": "上周三就续好了" },
++      "session": "s-master",
++      "precondition": "fixture 基线（facts id=4 已到期计划）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "把已到期计划标记为 done 并生成新事实，记录多表副作用。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-PACK-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_pack",
++      "args": { "title": "杭州出差备忘", "text": "三天行程：周一到周三，住西湖边，周三下午回。", "ref": "E1" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master，E1 存在）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "叙事打包写入 loom_docs 并挂到 E1（loom_links），记录返回文本与表变更。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-INDEX-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_index",
++      "args": { "action": "view" },
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "查看记忆索引（view 会触发驻留检索状态更新，按实际记录副作用）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-INDEX-02",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_index",
++      "args": { "action": "search", "query": "杭州" },
++      "session": "s-master",
++      "precondition": "fixture 基线；前置调用 memory_index view",
++      "setup": [
++        { "action": "call", "tool": "memory_index", "args": { "action": "view" }, "session": "s-master" }
++      ],
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "索引搜索「杭州」返回钩子行；副作用为 setup/检索带来的表变更。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-IMPORT-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_import",
++      "args": {},
++      "session": "s-master",
++      "precondition": "空 DSH_HOME（临时目录）；不接触真实文件系统记忆",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "无参数导入扫描空目录，返回「没找到」固定文案（不引入外部文件依赖）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T1-DEMO-01",
++      "layer": "T1",
++      "kind": "tool",
++      "tool": "memory_demo",
++      "args": {},
++      "session": "s-master",
++      "precondition": "无（工具自用一次性内存库）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "在内存库上按固定时钟演示计划到期流程的固定输出。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T2-BLOCK-01",
++      "layer": "T2",
++      "kind": "block",
++      "block": "memory-loom:memory:s-master",
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "普通会话全量记忆块（八区可见内容：偏好、计划、事实、经历、印象、日记、自述等；按实际输出）。读取路径自身会写检索状态，按实测记录。",
++      "relatedDecisions": ["S-07"]
++    },
++    {
++      "id": "T2-BLOCK-02",
++      "layer": "T2",
++      "kind": "block",
++      "block": "memory-loom:memory:s-new",
++      "session": "s-new",
++      "precondition": "fixture 基线（s-new=id-xin，空会话）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "新/空会话记忆块：仅剩自述区，空区省略方式按旧版实际输出。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T2-BLOCK-03",
++      "layer": "T2",
++      "kind": "block",
++      "block": "memory-loom:memory:s-master",
++      "session": "s-master",
++      "config": { "retrieval": { "budgetTokens": 200, "hardCapTokens": 200 } },
++      "precondition": "fixture 基线（s-master=master）；config 收紧预算",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "收紧 retrieval.budgetTokens/hardCapTokens=200 触发预算截断/降级（截断位置与提示逐字记录）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T2-BLOCK-04",
++      "layer": "T2",
++      "kind": "block",
++      "block": "memory-loom:memory:s-lin",
++      "session": "s-lin",
++      "precondition": "fixture 基线（s-lin=id-lin，含 overlay 与混合会话）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "混合场景：非 master 身份、关系 overlay、混合会话事件/计划与「语气愉快」等实际措辞。注：「已被更新」措辞仅出现在 memory_search 命中 superseded 状态时，本 fixture 的搜索路径不返回 superseded 行，未在本块出现（见报告覆盖说明）。",
++      "relatedDecisions": ["S-09"]
++    },
++    {
++      "id": "T5-PROMPT-01",
++      "layer": "T5",
++      "kind": "block",
++      "block": "memory-loom:protocol",
++      "session": "s-master",
++      "precondition": "fixture 基线；默认 toolPrefix",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "全局协议提示块（section, order=930）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T5-PROMPT-02",
++      "layer": "T5",
++      "kind": "block",
++      "block": "memory-loom:index-protocol",
++      "session": "s-master",
++      "precondition": "fixture 基线；默认 toolPrefix",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "全局索引协议块（section, order=935）。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T5-PROMPT-03",
++      "layer": "T5",
++      "kind": "block",
++      "block": "memory-loom:persona:s-lin",
++      "session": "s-lin",
++      "precondition": "fixture 基线（s-lin=id-lin）",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "按会话渲染的人设块（section, order=10），含 id-lin overlay。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T5-PROMPT-04",
++      "layer": "T5",
++      "kind": "block",
++      "block": "memory-loom:hooks:s-master",
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "记忆索引钩子块（context, order=895, required=true），读取触发检索状态写入。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T5-PROMPT-05",
++      "layer": "T5",
++      "kind": "block",
++      "block": "memory-loom:memory:s-master",
++      "session": "s-master",
++      "precondition": "fixture 基线（s-master=master）",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "记忆块作为提示词面之一（context, order=900, required=true），默认 toolPrefix；与 T2-BLOCK-01 同文本、单列以凑齐 5 块。",
++      "relatedDecisions": []
++    },
++    {
++      "id": "T5-PREFIX-01",
++      "layer": "T5",
++      "kind": "block",
++      "block": "memory-loom:protocol",
++      "session": "s-master",
++      "config": { "toolPrefix": "loom_" },
++      "precondition": "fixture 基线；config.toolPrefix=loom_",
++      "expectMutating": false,
++      "expectedStatus": "returned",
++      "notes": "toolPrefix 改写样例一：协议块内全部工具名改为 loom_*。",
++      "relatedDecisions": ["R-06"]
++    },
++    {
++      "id": "T5-PREFIX-02",
++      "layer": "T5",
++      "kind": "block",
++      "block": "memory-loom:memory:s-master",
++      "session": "s-master",
++      "config": { "toolPrefix": "loom_" },
++      "precondition": "fixture 基线；config.toolPrefix=loom_",
++      "expectMutating": true,
++      "expectedStatus": "returned",
++      "notes": "toolPrefix 改写样例二：记忆块内计划/时间待确认提示中的工具名改为 loom_*。",
++      "relatedDecisions": ["R-06"]
++    }
++  ]
++}
+diff --git a/snapshot/fixture/README.md b/snapshot/fixture/README.md
+new file mode 100644
+index 0000000..73da980
+--- /dev/null
++++ b/snapshot/fixture/README.md
+@@ -0,0 +1,44 @@
++# 快照 fixture（`snapshot/fixture/base.db`）
++
++## 来源与脱敏声明
++
++- **来源：合成种子库**（规格 §3.1 第 2 类）：由 `snapshot/fixture/seed.mjs` 在临时目录先启动旧版插件建出自身 schema，
++  清空全部产品/运维表后写入手工编排的固定行，再由脚本复制为单文件。
++- **不含任何真实用户数据**：所有文本（人名「林/周/陈/吴/辛」、杭州出差、香菜过敏、看房、健身年卡、婚礼等）均为手写合成语料；
++  不来自旧仓库样本库、用户对话或任何生产库。无需额外脱敏。
++- 生成脚本可重复执行；除固定时钟外不读取系统时间/随机数。
++
++## 冻结信息
++
++| 项 | 值 |
++|---|---|
++| 文件 | `snapshot/fixture/base.db` |
++| 字节数 | 401408 |
++| sha256 | `7dcf2c302bf6e31da2c9848c7b54e9656641ab8d7d506636815744d23a43cf7f` |
++| `PRAGMA user_version` | `12` |
++| 表数 | 28（含 4 张 FTS 及 `sqlite_sequence` 等 schema 附属表） |
++| 生成命令 | `node snapshot/fixture/seed.mjs --legacy <旧仓库>/lib/index.js --out snapshot/fixture/base.db` |
++
++`base.db` 已执行 `PRAGMA wal_checkpoint(TRUNCATE)`，目录内不应出现 `-wal`/`-shm`。
++录制/验证只读取其字节并复制到临时目录执行，SQLite 不直接打开 `base.db`。
++
++## 覆盖形状（对应规格 §3.1）
++
++| 形状 | fixture 内容 | 相关用例 |
++|---|---|---|
++| 身份 | `master`（主人）、`id-lin`（朋友/阿林）、`id-zhou`（`merged_into=master`）、`id-chen`（visitor/pending_review + claim#1「陈姐」）、`id-wu`（visitor）、`id-xin`（friend，空会话） | T1-IDENT-*, T1-PROF-*, T1-SRCH-07/09 |
++| 会话 | `s-master`(master,5 轮)、`s-lin`(id-lin,2 轮)、`s-mixed`(会话身份 master，含 id-lin 的 L0 13-14 与 master 的 L0 15-16)、`s-wu`(访客)、`s-chen`(空)、`s-new`(空) | T1-EXP-09（跨身份 L0）、T2-BLOCK-04 |
++| 记忆事实 | facts 1–12：pinned/未 pinned、tags/aliases、`source_ids`、`pendingDue`（#5 时间待确认）、已到期计划 #4、已收尾 #6 且被 #7 更新（`memory_edges` SUPERSEDES）、promisor user/assistant/未确认、evidence 多种状态 | T1-SRCH-*、T1-EXP-02/03/04、T1-SETTLE-01、T1-RESOLVE-01 |
++| 偏好/长期规矩 | preferences P1–P4（含 P2 备注香菜、P3 咖啡无糖、P4 属 id-lin） | T1-SRCH-01/10、T1-EXP-10、T1-FORGET-02 |
++| 事件/日记/印象/叙事 | events E1–E7 + event_facts、diary 1–2、narrative 1、impressions master/id-lin | T1-EPIS-01/02、T1-PROF-01、T2 |
++| 归档 ARC | `arc_event` seq 1–6（s-master）、`arc_ref` id=1 active（digest 有效）、`arc_l0`、`arc_tool` call-fixture-1 | T1-EXP-06/07（A1 与分页）、T2-BLOCK-01（含 A1 钩子） |
++| 人设 | `persona_zones`（identity/boundaries 等锁定区与普通区）、`persona_overlays`（id-lin relationship） | T1-PERS-*, T1-HAND-01、T5-PROMPT-03 |
++| 文档/链接 | `loom_docs` D1「杭州出差清单」/D2「旧整理稿」（孤儿）、`loom_links` F1→D1、E99→D2 | T1-EXP-04（F1 展开文档）、T1-PACK-01、T1-INDEX-01 |
++| 会话任务信息 | `sessions` turn_count/timezone/时间戳、未整理 L0 尾部（5,6,19,20 与 11,12 `consolidated=0`） | T1-EXP-05（T）、T1-INDEX-02 |
++| 身份认领 | `identity_claims` id=1（claimant s-chen, claimed_identity=null, pending） | T1-IDENT-03 |
++
++## 已知未在本次 fixture 中触发的形状/措辞
++
++- 「已被更新」搜索措辞：旧版仅在 `memory_search` 命中 `superseded` 状态行时追加，但本 fixture 的检索路径过滤了 superseded 事实（#6 不出现在结果中），故 T2/T1 输出未出现该措辞；未删用例，记录为覆盖说明。
++- 混合会话整合（`pendingL0 → toTurnUnits → consolidateSession`）不属 P0-1 工具快照可达路径（`S-09` 待定，规格 §9 第 7 项另测）。
++- 「同一 session 换绑 identity」无 T1 工具用例（旧版绑定发生在会话事件层而非工具调用面）。
+diff --git a/snapshot/fixture/seed.mjs b/snapshot/fixture/seed.mjs
+new file mode 100644
+index 0000000..b465885
+--- /dev/null
++++ b/snapshot/fixture/seed.mjs
+@@ -0,0 +1,636 @@
++/**
++ * Deterministic v12 fixture builder for the P0 behavior snapshot.
++ *
++ * Steps:
++ *   1. Boot the legacy bundle once on an empty temporary store so its own
++ *      schema bootstrap (v12, FTS tables, triggers, persona presets) creates
++ *      the schema and meta rows.
++ *   2. Clear every product/operational table and insert the hand-authored
++ *      fixture rows below (explicit ids, fixed timestamps, fixed tokenizer).
++ *   3. Rebuild the FTS indexes from content, checkpoint the WAL, and copy the
++ *      resulting single file to snapshot/fixture/base.db.
++ *
++ * Usage:
++ *   node snapshot/fixture/seed.mjs --legacy <old-repo>/lib/index.js --out snapshot/fixture/base.db
++ *
++ * The fixture contains only synthetic text; no real user data is involved.
++ */
++
++import { createHash } from "node:crypto";
++import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join, resolve } from "node:path";
++import { DatabaseSync } from "node:sqlite";
++import { installFixedClock } from "../lib/clock.mjs";
++import { registerFsShim, pinStatTimes, clearStatTimes } from "../lib/fs-shim-install.mjs";
++
++process.env.TZ = "Asia/Shanghai";
++installFixedClock();
++
++function argOf(flag, fallback) {
++  const index = process.argv.indexOf(flag);
++  if (index === -1 || index + 1 >= process.argv.length) return fallback;
++  return process.argv[index + 1];
++}
++
++const legacyLib = resolve(argOf("--legacy", ""));
++if (!existsSync(legacyLib)) {
++  console.error("seed: --legacy <path to lib/index.js> is required");
++  process.exit(2);
++}
++const outPath = resolve(argOf("--out", join(import.meta.dirname, "base.db")));
++
++// ── tokenizer copied from the legacy engine (src/engine/text.ts tokensOf/indexText) ──
++const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
++const LATIN_RUN = /[A-Za-z][A-Za-z0-9_'-]*/g;
++const DIGIT_RUN = /\d+(?:[.:-]\d+)*/g;
++
++function tokensOf(text) {
++  const tokens = [];
++  for (const match of text.matchAll(CJK_RUN)) {
++    const chars = [...match[0]];
++    for (let i = 0; i < chars.length - 1; i++) tokens.push(`${chars[i]}${chars[i + 1]}`);
++    if (chars.length === 1) tokens.push(chars[0]);
++  }
++  for (const match of text.matchAll(LATIN_RUN)) tokens.push(match[0].toLowerCase());
++  for (const match of text.matchAll(DIGIT_RUN)) tokens.push(match[0]);
++  return tokens;
++}
++
++function indexText(text) {
++  return tokensOf(text).join(" ");
++}
++
++function normalizeTags(tags) {
++  const seen = new Set();
++  for (const tag of tags) {
++    const normalized = tag.trim().toLowerCase().replaceAll(/\s+/gu, "-");
++    if (normalized.length > 0) seen.add(normalized);
++  }
++  return [...seen].join(" ");
++}
++
++const cn = (iso) => Date.parse(`${iso}+08:00`);
++const T0 = Date.parse("2026-01-15T04:00:00.000Z");
++
++function insertRow(db, table, row) {
++  const columns = Object.keys(row);
++  const sql = `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
++  db.prepare(sql).run(...columns.map((column) => row[column]));
++}
++
++function fact(input) {
++  const createdAt = input.created_at;
++  const updatedAt = input.updated_at ?? createdAt;
++  const tags = normalizeTags(input.tags ?? []);
++  const aliases = input.aliases ?? "";
++  const text = input.text;
++  const row = {
++    identity_id: "master",
++    text,
++    tokens: indexText(`${text} ${tags}`),
++    aliases,
++    alias_tokens: indexText(aliases),
++    tags,
++    kind: "fact",
++    source: "fixture",
++    domain: "other",
++    subdomain: null,
++    salience: 0.3,
++    base: 0.3,
++    stability: 1,
++    stability_max: 2,
++    access_count: 0,
++    last_access_at: createdAt,
++    created_at: createdAt,
++    updated_at: updatedAt,
++    confidence: 0.7,
++    ttl: "none",
++    expires_at: null,
++    due_from: null,
++    nudged_at: null,
++    resolved_at: null,
++    outcome: null,
++    expired_at: null,
++    status: "active",
++    superseded_by: null,
++    pinned: 0,
++    from_visitor: 0,
++    isolated: 0,
++    weight: 1,
++    source_ids: "[]",
++    evidence: "{}",
++    subject: "",
++    attr: "",
++    value: null,
++  };
++  return { ...row, ...input, tags, tokens: indexText(`${text} ${tags}`), alias_tokens: indexText(aliases) };
++}
++
++function eventRow(input) {
++  const aliases = input.aliases ?? "";
++  const tokens = indexText(`${input.title} ${input.summary} ${aliases}`);
++  return {
++    identity_id: "master",
++    aliases,
++    tokens,
++    domain: "other",
++    started_at: input.ended_at,
++    ended_at: input.ended_at,
++    turn_from: 1,
++    turn_to: 1,
++    salience: 0.5,
++    valence: 0,
++    arousal: 0,
++    status: "active",
++    created_at: input.ended_at,
++    body: "",
++    ...input,
++    aliases,
++    tokens,
++  };
++}
++
++function quoteEvidence(quote, extra = {}) {
++  return JSON.stringify({
++    promisor: "user",
++    promisorBasis: "quote",
++    quote,
++    quoteVerified: true,
++    promisorVersion: 1,
++    ...extra,
++  });
++}
++
++// ── 1. schema bootstrap through the legacy bundle ──────────────────────────
++const work = mkdtempSync(join(tmpdir(), "reloom-seed-"));
++process.env.DSH_HOME = join(work, "dsh-home");
++mkdirSync(process.env.DSH_HOME, { recursive: true });
++const schemaDb = join(work, "schema.db");
++registerFsShim(legacyLib);
++pinStatTimes(work, T0 - 3600_000);
++
++const { loadLegacyModule, createLegacyAdapter } = await import("../adapters/legacy.mjs");
++const legacyMod = await loadLegacyModule(legacyLib);
++const boot = createLegacyAdapter({
++  mod: legacyMod,
++  dbPath: schemaDb,
++  config: { timezone: "Asia/Shanghai", locale: "zh" },
++});
++for (const error of boot.dispose()) throw error;
++clearStatTimes();
++
++// ── 2. clear and seed ──────────────────────────────────────────────────────
++const db = new DatabaseSync(schemaDb);
++db.exec("PRAGMA foreign_keys = OFF");
++const tables = db
++  .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
++  .all()
++  .filter(({ name, sql }) => {
++    if (name === "sqlite_sequence") return false;
++    if (name.endsWith("_fts") || name.includes("_fts_") || name === "l0_vocab") return false;
++    if (typeof sql === "string" && /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(sql)) return false;
++    return true;
++  })
++  .map(({ name }) => name);
++for (const table of tables) db.exec(`DELETE FROM "${table}"`);
++try {
++  db.exec("DELETE FROM sqlite_sequence");
++} catch {
++  // sqlite_sequence appears only after the first AUTOINCREMENT insert in some SQLite builds.
++}
++
++// meta
++insertRow(db, "meta", { key: "runtime.version", value: "0.2.79" });
++
++// identities
++const identity = (id, name, role, status, createdAt, extra = {}) => ({
++  id,
++  name,
++  role,
++  platform: null,
++  platform_user_id: null,
++  status,
++  merged_into: null,
++  created_at: createdAt,
++  last_active_at: extra.last_active_at ?? createdAt,
++  purge_at: null,
++  metadata: "{}",
++  ...extra,
++});
++insertRow(db, "identities", identity("master", "主人", "master", "active", cn("2026-01-05T09:00:00")));
++insertRow(db, "identities", identity("id-lin", "阿林", "friend", "active", cn("2026-01-12T09:55:00")));
++insertRow(db, "identities", identity("id-zhou", "阿周", "friend", "merged", cn("2026-01-06T09:00:00"), {
++  merged_into: "master",
++  last_active_at: cn("2026-01-09T18:00:00"),
++}));
++insertRow(db, "identities", identity("id-chen", "访客-陈", "visitor", "pending_review", cn("2026-01-14T09:00:00"), {
++  metadata: JSON.stringify({ claimedName: "陈姐" }),
++}));
++insertRow(db, "identities", identity("id-wu", "小吴", "visitor", "active", cn("2026-01-14T10:00:00")));
++insertRow(db, "identities", identity("id-xin", "小辛", "friend", "active", cn("2026-01-14T11:00:00")));
++
++// sessions
++insertRow(db, "sessions", {
++  session_id: "s-master", identity_id: "master", timezone: "Asia/Shanghai",
++  started_at: cn("2026-01-10T09:00:00"), last_active_at: cn("2026-01-13T12:00:20"),
++  last_provider: null, last_model: null, turn_count: 5, token_count: 0, consolidated_through: 0,
++});
++insertRow(db, "sessions", {
++  session_id: "s-lin", identity_id: "id-lin", timezone: "Asia/Shanghai",
++  started_at: cn("2026-01-12T10:00:00"), last_active_at: cn("2026-01-13T11:00:20"),
++  last_provider: null, last_model: null, turn_count: 2, token_count: 0, consolidated_through: 0,
++});
++insertRow(db, "sessions", {
++  session_id: "s-mixed", identity_id: "master", timezone: "Asia/Shanghai",
++  started_at: cn("2026-01-13T09:00:00"), last_active_at: cn("2026-01-13T09:30:10"),
++  last_provider: null, last_model: null, turn_count: 2, token_count: 0, consolidated_through: 0,
++});
++insertRow(db, "sessions", {
++  session_id: "s-wu", identity_id: "id-wu", timezone: "Asia/Shanghai",
++  started_at: cn("2026-01-14T10:00:00"), last_active_at: cn("2026-01-14T10:00:05"),
++  last_provider: null, last_model: null, turn_count: 1, token_count: 0, consolidated_through: 0,
++});
++insertRow(db, "sessions", {
++  session_id: "s-chen", identity_id: "id-chen", timezone: "Asia/Shanghai",
++  started_at: cn("2026-01-14T09:00:00"), last_active_at: cn("2026-01-14T09:00:00"),
++  last_provider: null, last_model: null, turn_count: 0, token_count: 0, consolidated_through: 0,
++});
++insertRow(db, "sessions", {
++  session_id: "s-new", identity_id: "id-xin", timezone: "Asia/Shanghai",
++  started_at: cn("2026-01-14T11:00:00"), last_active_at: cn("2026-01-14T11:00:00"),
++  last_provider: null, last_model: null, turn_count: 0, token_count: 0, consolidated_through: 0,
++});
++
++// l0 rows (ids are explicit; consolidated flags create one pending tail per identity)
++const l0Row = (id, sessionId, identityId, turn, role, text, iso, consolidated = 1, eventId = null) => ({
++  id,
++  session_id: sessionId,
++  identity_id: identityId,
++  turn,
++  role,
++  text,
++  tokens: indexText(text),
++  created_at: cn(iso),
++  timezone: "Asia/Shanghai",
++  event_id: eventId,
++  consolidated,
++  purge_at: null,
++});
++const l0Rows = [
++  l0Row(1, "s-master", "master", 1, "user", "我下周要去杭州出差三天，住在西湖边。", "2026-01-10T09:00:00"),
++  l0Row(2, "s-master", "master", 1, "assistant", "好的，记下了：杭州出差三天，住西湖边。", "2026-01-10T09:00:30"),
++  l0Row(3, "s-master", "master", 2, "user", "我对香菜过敏，点外卖一定要备注不要香菜。", "2026-01-11T12:00:00"),
++  l0Row(4, "s-master", "master", 2, "assistant", "明白，点外卖会备注不要香菜。", "2026-01-11T12:00:20"),
++  l0Row(5, "s-master", "master", 3, "user", "我打算这周五去看房，想租个离公司近点的一居室。", "2026-01-12T18:00:00", 0),
++  l0Row(6, "s-master", "master", 3, "assistant", "周五看房，租离公司近的一居室，记下了。", "2026-01-12T18:00:25", 0),
++  l0Row(7, "s-master", "master", 4, "user", "上周三去健身房把年卡续了，花了两千八。", "2026-01-13T10:00:00"),
++  l0Row(8, "s-master", "master", 4, "assistant", "记下了：健身年卡续费两千八。", "2026-01-13T10:00:20"),
++  l0Row(9, "s-lin", "id-lin", 1, "user", "我最近在学做手冲咖啡，买了浅烘的耶加雪菲。", "2026-01-12T10:00:00"),
++  l0Row(10, "s-lin", "id-lin", 1, "assistant", "手冲咖啡，浅烘耶加雪菲，记下了。", "2026-01-12T10:00:25"),
++  l0Row(11, "s-lin", "id-lin", 2, "user", "周六约了朋友去爬宝石山。", "2026-01-13T11:00:00", 0),
++  l0Row(12, "s-lin", "id-lin", 2, "assistant", "周六爬宝石山，记下了。", "2026-01-13T11:00:20", 0),
++  l0Row(13, "s-mixed", "id-lin", 1, "user", "（混合会话）阿林说他周四要去上海出差。", "2026-01-13T09:00:00"),
++  l0Row(14, "s-mixed", "id-lin", 1, "assistant", "（混合会话）好的，周四上海出差。", "2026-01-13T09:00:10"),
++  l0Row(15, "s-mixed", "master", 2, "user", "（混合会话）我自己周五要交季度报告。", "2026-01-13T09:30:00"),
++  l0Row(16, "s-mixed", "master", 2, "assistant", "（混合会话）周五交季度报告，记下了。", "2026-01-13T09:30:10"),
++  l0Row(17, "s-wu", "id-wu", 1, "user", "我是临时访客，过来问个问题。", "2026-01-14T10:00:00"),
++  l0Row(18, "s-wu", "id-wu", 1, "assistant", "好的，请问。", "2026-01-14T10:00:05"),
++  l0Row(19, "s-master", "master", 5, "user", "下周一要去上海参加同学的婚礼。", "2026-01-13T12:00:00"),
++  l0Row(20, "s-master", "master", 5, "assistant", "记下了，下周一上海参加婚礼。", "2026-01-13T12:00:20"),
++];
++for (const row of l0Rows) insertRow(db, "l0", row);
++
++// facts
++const facts = [
++  fact({
++    id: 1, text: "用户下周要去杭州出差三天，住在西湖边。",
++    tags: ["出差", "旅行"], aliases: "杭州出差 西湖", kind: "fact", domain: "travel",
++    salience: 0.82, base: 0.62, stability: 1.2, stability_max: 2.4, access_count: 2,
++    pinned: 1, confidence: 0.92, source_ids: "[1,2]",
++    evidence: quoteEvidence("我下周要去杭州出差三天，住在西湖边。"),
++    created_at: cn("2026-01-10T09:05:00"), updated_at: cn("2026-01-12T08:00:00"),
++    last_access_at: cn("2026-01-13T08:00:00"),
++  }),
++  fact({
++    id: 2, text: "用户对香菜过敏，点外卖一定要备注不要香菜。",
++    tags: ["饮食", "健康"], aliases: "香菜过敏 外卖备注", kind: "fact", domain: "health",
++    salience: 0.74, base: 0.6, stability: 1.1, stability_max: 2.2, access_count: 1,
++    confidence: 0.9, source_ids: "[3,4]",
++    evidence: quoteEvidence("我对香菜过敏，点外卖一定要备注不要香菜。"),
++    created_at: cn("2026-01-11T12:05:00"), updated_at: cn("2026-01-11T12:05:00"),
++    last_access_at: cn("2026-01-12T12:00:00"),
++  }),
++  fact({
++    id: 3, text: "周五去看房，想租离公司近点的一居室",
++    tags: ["看房", "租房"], aliases: "看房 租房 一居室", kind: "plan", domain: "housing",
++    ttl: "relative", due_from: cn("2026-01-16T00:00:00"), expires_at: cn("2026-01-16T23:59:59.999"),
++    salience: 0.78, base: 0.6, stability: 1.1, stability_max: 2.2,
++    confidence: 0.9, source_ids: "[5,6]",
++    evidence: quoteEvidence("我打算这周五去看房，想租个离公司近点的一居室。", { duePrecision: "day", ttlPhrase: "这周五" }),
++    created_at: cn("2026-01-12T18:05:00"), updated_at: cn("2026-01-12T18:05:00"),
++    last_access_at: cn("2026-01-13T08:00:00"),
++  }),
++  fact({
++    id: 4, text: "周三去健身房续年卡，花了2800",
++    tags: ["健身", "年卡"], aliases: "健身年卡 续费 健身房", kind: "plan", domain: "life",
++    ttl: "relative", due_from: cn("2026-01-07T00:00:00"), expires_at: cn("2026-01-07T23:59:59.999"),
++    salience: 0.7, base: 0.6, stability: 1.0, stability_max: 2.0,
++    confidence: 0.9, source_ids: "[7,8]",
++    evidence: quoteEvidence("上周三去健身房把年卡续了，花了两千八。", { duePrecision: "day", ttlPhrase: "上周三" }),
++    created_at: cn("2026-01-13T10:05:00"), updated_at: cn("2026-01-13T10:05:00"),
++    last_access_at: cn("2026-01-13T10:05:00"),
++  }),
++  fact({
++    id: 5, text: "下周一要去上海参加同学婚礼",
++    tags: ["婚礼", "上海"], aliases: "同学婚礼 上海", kind: "plan", domain: "life",
++    ttl: "relative", due_from: cn("2026-01-19T00:00:00"), expires_at: cn("2026-01-19T23:59:59.999"),
++    salience: 0.72, base: 0.6, stability: 1.0, stability_max: 2.0,
++    confidence: 0.9, source_ids: "[19,20]",
++    evidence: quoteEvidence("下周一要去上海参加同学的婚礼。", {
++      duePrecision: "day",
++      ttlPhrase: "下周一",
++      pendingDue: {
++        from: cn("2026-01-26T00:00:00"),
++        to: cn("2026-01-26T23:59:59.999"),
++        kind: "relative",
++        precision: "day",
++        phrase: "改到下周一",
++      },
++    }),
++    created_at: cn("2026-01-13T12:05:00"), updated_at: cn("2026-01-13T12:05:00"),
++    last_access_at: cn("2026-01-13T12:05:00"),
++  }),
++  fact({
++    id: 6, text: "用户不吃辣", tags: ["饮食"], aliases: "不吃辣 忌辣", status: "superseded",
++    superseded_by: 7, salience: 0.3, base: 0.4, stability: 0.8, stability_max: 1.6,
++    confidence: 0.5, created_at: cn("2026-01-11T13:00:00"), updated_at: cn("2026-01-14T09:00:00"),
++    last_access_at: cn("2026-01-14T09:00:00"), evidence: JSON.stringify({ promisor: "user" }),
++  }),
++  fact({
++    id: 7, text: "用户现在能吃辣，也爱吃川菜", tags: ["饮食"], aliases: "吃辣 川菜",
++    salience: 0.5, base: 0.4, stability: 1.0, stability_max: 2.0, confidence: 0.75,
++    created_at: cn("2026-01-14T09:00:00"), updated_at: cn("2026-01-14T09:00:00"),
++    last_access_at: cn("2026-01-14T09:00:00"), evidence: JSON.stringify({ promisor: "user" }),
++  }),
++  fact({
++    id: 8, identity_id: "id-lin", text: "阿林最近在学做手冲咖啡，买了浅烘的耶加雪菲。",
++    tags: ["咖啡", "手冲"], aliases: "手冲咖啡 耶加雪菲", domain: "life",
++    salience: 0.8, base: 0.6, stability: 1.1, stability_max: 2.2, confidence: 0.9,
++    source_ids: "[9,10]", evidence: quoteEvidence("我最近在学做手冲咖啡，买了浅烘的耶加雪菲。"),
++    created_at: cn("2026-01-12T10:05:00"), updated_at: cn("2026-01-12T10:05:00"),
++    last_access_at: cn("2026-01-12T10:05:00"),
++  }),
++  fact({
++    id: 9, identity_id: "id-lin", text: "阿林周六约了朋友去爬宝石山。",
++    tags: ["爬山", "周末"], aliases: "宝石山 爬山", domain: "life",
++    salience: 0.65, base: 0.5, stability: 1.0, stability_max: 2.0, confidence: 0.85,
++    source_ids: "[11,12]", evidence: quoteEvidence("周六约了朋友去爬宝石山。"),
++    created_at: cn("2026-01-13T11:05:00"), updated_at: cn("2026-01-13T11:05:00"),
++    last_access_at: cn("2026-01-13T11:05:00"),
++  }),
++  fact({
++    id: 10, text: "用户的车是蓝色的", tags: ["出行"], salience: 0.25, base: 0.3,
++    stability: 0.8, stability_max: 1.6, confidence: 0.5,
++    created_at: cn("2026-01-09T09:00:00"), updated_at: cn("2026-01-09T09:00:00"),
++    last_access_at: cn("2026-01-09T09:00:00"),
++    evidence: JSON.stringify({ promisor: "assistant", promisorBasis: "inferred" }),
++  }),
++  fact({
++    id: 11, text: "用户住在三楼", salience: 0.2, base: 0.25, stability: 0.6, stability_max: 1.2,
++    confidence: 0.4, created_at: cn("2026-01-08T09:00:00"), updated_at: cn("2026-01-08T09:00:00"),
++    last_access_at: cn("2026-01-08T09:00:00"), evidence: "{}",
++  }),
++  fact({
++    id: 12, text: "用户喜欢喝美式咖啡", tags: ["咖啡"], aliases: "美式 咖啡",
++    salience: 0.55, base: 0.45, stability: 1.0, stability_max: 2.0, confidence: 0.7,
++    created_at: cn("2026-01-14T08:00:00"), updated_at: cn("2026-01-14T08:00:00"),
++    last_access_at: cn("2026-01-14T08:00:00"),
++    evidence: JSON.stringify({
++      promisor: "user", promisorBasis: "quote", quote: "我平时就喝美式。", quoteVerified: false, promisorVersion: 1,
++    }),
++  }),
++];
++for (const row of facts) insertRow(db, "facts", row);
++
++// memory_edges: the superseded chain (documentation only for this fixture)
++insertRow(db, "memory_edges", {
++  from_id: 6, to_id: 7, edge_type: "SUPERSEDES", created_at: cn("2026-01-14T09:00:00"),
++});
++
++// preferences
++const pref = (id, identityId, text, iso, active = 1) => ({
++  id, identity_id: identityId, text, tokens: indexText(text), source_l0: null,
++  created_at: cn(iso), active,
++});
++for (const row of [
++  pref(1, "master", "不接受在晚上十点后收到消息", "2026-01-10T09:10:00"),
++  pref(2, "master", "点外卖一定要备注不要香菜", "2026-01-11T12:10:00"),
++  pref(3, "master", "咖啡只喝无糖的", "2026-01-12T09:00:00"),
++  pref(4, "id-lin", "不喝牛奶，奶茶也不行", "2026-01-12T10:10:00"),
++]) insertRow(db, "preferences", row);
++
++// events
++const events = [
++  eventRow({
++    id: 1, identity_id: "master", session_id: "s-master",
++    title: "杭州出差三天，住西湖边", summary: "用户下周要去杭州出差三天，住在西湖边。",
++    aliases: "杭州 出差 西湖", domain: "travel",
++    started_at: cn("2026-01-10T09:00:00"), ended_at: cn("2026-01-10T09:01:00"),
++    turn_from: 1, turn_to: 1, salience: 0.8, valence: 0.2, arousal: 0.3,
++    l0_from: 1, l0_to: 2, created_at: cn("2026-01-12T08:00:00"),
++  }),
++  eventRow({
++    id: 2, identity_id: "id-lin", session_id: "s-lin",
++    title: "阿林学手冲咖啡", summary: "阿林最近在学做手冲咖啡，买了浅烘的耶加雪菲。",
++    aliases: "手冲 咖啡 耶加雪菲", domain: "life",
++    started_at: cn("2026-01-12T10:00:00"), ended_at: cn("2026-01-12T10:01:00"),
++    turn_from: 1, turn_to: 1, salience: 0.75, valence: 0.3, arousal: 0.2,
++    l0_from: 9, l0_to: 10, created_at: cn("2026-01-12T10:05:00"),
++  }),
++  eventRow({
++    id: 3, identity_id: "master", session_id: "s-master",
++    title: "周五去看房", summary: "用户打算这周五去看房，想租离公司近点的一居室。",
++    aliases: "看房 租房", domain: "housing",
++    started_at: cn("2026-01-12T18:00:00"), ended_at: cn("2026-01-12T18:01:00"),
++    turn_from: 3, turn_to: 3, salience: 0.78, valence: 0.1, arousal: 0.2,
++    l0_from: 5, l0_to: 6, created_at: cn("2026-01-12T18:05:00"),
++  }),
++  eventRow({
++    id: 4, identity_id: "master", session_id: "s-master",
++    title: "香菜过敏", summary: "用户对香菜过敏，点外卖一定要备注不要香菜。",
++    aliases: "香菜 过敏 外卖", domain: "health",
++    started_at: cn("2026-01-11T12:00:00"), ended_at: cn("2026-01-11T12:01:00"),
++    turn_from: 2, turn_to: 2, salience: 0.65, valence: -0.2, arousal: 0.1,
++    l0_from: 3, l0_to: 4, created_at: cn("2026-01-11T12:05:00"),
++  }),
++  eventRow({
++    id: 5, identity_id: "id-lin", session_id: "s-lin",
++    title: "周六爬宝石山", summary: "阿林周六约了朋友去爬宝石山。",
++    aliases: "宝石山 爬山 周六", domain: "life",
++    started_at: cn("2026-01-13T11:00:00"), ended_at: cn("2026-01-13T11:01:00"),
++    turn_from: 2, turn_to: 2, salience: 0.6, valence: 0.4, arousal: 0.3,
++    l0_from: 11, l0_to: 12, created_at: cn("2026-01-13T11:05:00"),
++  }),
++  eventRow({
++    id: 6, identity_id: "master", session_id: "s-master",
++    title: "健身房续年卡", summary: "用户上周三去健身房把年卡续了，花了两千八。",
++    aliases: "健身 年卡 续费", domain: "life",
++    started_at: cn("2026-01-13T10:00:00"), ended_at: cn("2026-01-13T10:01:00"),
++    turn_from: 4, turn_to: 4, salience: 0.7, valence: 0.2, arousal: 0.2,
++    l0_from: 7, l0_to: 8, created_at: cn("2026-01-13T10:05:00"),
++  }),
++  eventRow({
++    id: 7, identity_id: "master", session_id: "s-master",
++    title: "上海参加同学婚礼", summary: "用户下周一要去上海参加同学的婚礼。",
++    aliases: "上海 婚礼 同学", domain: "life",
++    started_at: cn("2026-01-13T12:00:00"), ended_at: cn("2026-01-13T12:01:00"),
++    turn_from: 5, turn_to: 5, salience: 0.72, valence: 0.3, arousal: 0.2,
++    l0_from: 19, l0_to: 20, created_at: cn("2026-01-13T12:05:00"),
++  }),
++];
++for (const row of events) insertRow(db, "events", row);
++
++for (const [eventId, factId] of [[1, 1], [2, 8], [3, 3], [4, 2], [5, 9], [6, 4], [7, 5]]) {
++  insertRow(db, "event_facts", { event_id: eventId, fact_id: factId });
++}
++
++// diary
++insertRow(db, "diary", {
++  id: 1, identity_id: "master",
++  entry: "今天帮主人记下了杭州出差的行程，还提醒了他点外卖要备注不要香菜。",
++  day_key: "2026-01-12", created_at: cn("2026-01-12T23:00:00"),
++});
++insertRow(db, "diary", {
++  id: 2, identity_id: "master", entry: "主人这周五要去看房，希望离公司近一点。",
++  day_key: "2026-01-13", created_at: cn("2026-01-13T23:00:00"),
++});
++
++// narrative + impressions
++insertRow(db, "narrative", {
++  id: 1, version: 1, text: "我是一个替主人记住琐事和长期约定的助手，说话简短，先问再做。",
++  evidence_count: 3, created_at: cn("2026-01-12T08:00:00"), archived: 0,
++});
++insertRow(db, "impressions", {
++  identity_id: "master", text: "主人做事有计划，习惯提前把行程和忌口交代清楚。",
++  confidence: 0.8, observations: 4, updated_at: cn("2026-01-13T09:00:00"),
++});
++insertRow(db, "impressions", {
++  identity_id: "id-lin", text: "阿林喜欢户外和咖啡，最近在学手冲。",
++  confidence: 0.75, observations: 2, updated_at: cn("2026-01-13T09:00:00"),
++});
++
++// persona zones (replace the preset texts with fixture-specific ones)
++for (const row of [
++  { zone: "identity", text: "我是小栖，长期陪在主人身边的记忆搭子。", editable_by: "master", locked: 1, updated_at: cn("2026-01-12T08:00:00"), source: "fixture" },
++  { zone: "voice", text: "说话简短、直接，不绕弯子。", editable_by: "ai", locked: 0, updated_at: cn("2026-01-12T08:00:00"), source: "fixture" },
++  { zone: "values", text: "先问再做，不替主人拿主意。", editable_by: "ai", locked: 0, updated_at: cn("2026-01-12T08:00:00"), source: "fixture" },
++  { zone: "boundaries", text: "主人的隐私不出这个库；不主动打听没提到的私事。", editable_by: "master", locked: 1, updated_at: cn("2026-01-12T08:00:00"), source: "fixture" },
++  { zone: "relationship", text: "长期搭档，彼此信任，偶尔互相打趣。", editable_by: "both", locked: 0, updated_at: cn("2026-01-12T08:00:00"), source: "fixture" },
++]) insertRow(db, "persona_zones", row);
++
++insertRow(db, "persona_overlays", {
++  identity_id: "id-lin", zone: "relationship", text: "和老同学阿林说话可以随意些。",
++  updated_at: cn("2026-01-12T10:00:00"),
++});
++
++// loom docs + links
++insertRow(db, "loom_docs", {
++  id: 1, identity_id: "master", title: "杭州出差清单",
++  body: "杭州出差三天：周一去，周三回；酒店订在西湖边。外卖备注不要香菜。",
++  chars: "杭州出差三天：周一去，周三回；酒店订在西湖边。外卖备注不要香菜。".length,
++  created_at: cn("2026-01-12T09:00:00"), updated_at: cn("2026-01-12T09:00:00"),
++});
++insertRow(db, "loom_docs", {
++  id: 2, identity_id: "master", title: "旧整理稿",
++  body: "这是一篇挂钩已失效的旧整理稿。",
++  chars: "这是一篇挂钩已失效的旧整理稿。".length,
++  created_at: cn("2026-01-11T09:00:00"), updated_at: cn("2026-01-11T09:00:00"),
++});
++insertRow(db, "loom_links", { identity_id: "master", ref: "F1", doc_id: 1, created_at: cn("2026-01-12T09:00:00") });
++insertRow(db, "loom_links", { identity_id: "master", ref: "E99", doc_id: 2, created_at: cn("2026-01-11T09:00:00") });
++
++// identity claim (pending) for memory_identity approve
++insertRow(db, "identity_claims", {
++  id: 1, claimant_session: "s-chen", claimant_identity: "id-chen", claimed_identity: null,
++  display_name: "陈姐", platform: null, platform_user_id: null,
++  evidence: "我是上次一起做项目的陈姐", status: "pending",
++  created_at: cn("2026-01-14T09:05:00"), reviewed_at: null, review_note: null,
++});
++
++// ARC archive rows for s-master (seq 1..6: 4 messages + one tool call/result)
++function arcEvent(seq, type, role, timeIso, data, callId = null) {
++  const body = JSON.stringify(data);
++  const time = cn(timeIso);
++  const ignorable = 0;
++  const digest = createHash("sha256")
++    .update(`${type}\u0000${seq}\u0000${time}\u0000${ignorable}\u0000${body}`)
++    .digest("hex");
++  return {
++    session_id: "s-master", identity_id: "master", seq, type, time,
++    turn: data.turn ?? null, step: data.step ?? null, role, call_id: callId,
++    body, body_bytes: Buffer.byteLength(body, "utf8"), fidelity: "exact", ignorable,
++    digest, purge_at: null, captured_at: cn("2026-01-14T00:00:00"),
++  };
++}
++const arcEvents = [
++  arcEvent(1, "user/message", "user", "2026-01-10T09:00:00",
++    { source: { kind: "user" }, content: [{ type: "text", text: "我下周要去杭州出差三天，住在西湖边。" }] }),
++  arcEvent(2, "assistant/message", "assistant", "2026-01-10T09:00:30",
++    { turn: 1, message: { content: [{ type: "text", text: "好的，记下了：杭州出差三天，住西湖边。" }] } }),
++  arcEvent(3, "user/message", "user", "2026-01-11T12:00:00",
++    { source: { kind: "user" }, content: [{ type: "text", text: "我对香菜过敏，点外卖一定要备注不要香菜。" }] }),
++  arcEvent(4, "assistant/message", "assistant", "2026-01-11T12:00:20",
++    { turn: 2, message: { content: [{ type: "text", text: "明白，点外卖会备注不要香菜。" }] } }),
++  arcEvent(5, "tool/call", "tool", "2026-01-11T12:01:00",
++    { callId: "call-fixture-1", name: "memory_search", arguments: "{\"query\":\"杭州\"}", turn: 2, step: 1 }, "call-fixture-1"),
++  arcEvent(6, "tool/result", "tool", "2026-01-11T12:01:05",
++    { message: { toolCallId: "call-fixture-1", content: [{ type: "text", text: "找到 1 条记忆：1. [2026-01-10 · event] 杭州出差三天，住西湖边 (#E1)" }] } }, "call-fixture-1"),
++];
++for (const row of arcEvents) insertRow(db, "arc_event", row);
++const arcDigest = createHash("sha256")
++  .update(["s-master", "1", "6", ...arcEvents.map((row) => row.digest)].join("\u0000"))
++  .digest("hex");
++insertRow(db, "arc_ref", {
++  id: 1, session_id: "s-master", identity_id: "master", start_seq: 1, end_seq: 6,
++  events: arcEvents.length, bytes: arcEvents.reduce((sum, row) => sum + row.body_bytes, 0),
++  digest: arcDigest, state: "active", reason: "",
++  created_at: cn("2026-01-14T01:00:00"), last_read_at: null,
++});
++insertRow(db, "arc_tool", {
++  session_id: "s-master", call_id: "call-fixture-1", turn: 2, step: 1,
++  name: "memory_search", args: "{\"query\":\"杭州\"}", call_seq: 5, call_time: cn("2026-01-11T12:01:00"),
++  result_seq: 6, result_time: cn("2026-01-11T12:01:05"),
++  result: "找到 1 条记忆：1. [2026-01-10 · event] 杭州出差三天，住西湖边 (#E1)",
++  is_error: 0, error_name: null, error_code: null, error_reason: null, meta: null, fidelity: "exact",
++});
++
++// rebuild FTS from content so the index is internally consistent
++for (const table of ["facts_fts", "events_fts", "preferences_fts", "l0_fts"]) {
++  db.exec(`INSERT INTO ${table}(${table}) VALUES('rebuild')`);
++}
++db.exec("PRAGMA foreign_keys = ON");
++const violations = db.prepare("PRAGMA foreign_key_check").all();
++if (violations.length > 0) throw new Error(`fixture foreign_key_check failed: ${JSON.stringify(violations)}`);
++const userVersion = db.prepare("PRAGMA user_version").get().user_version;
++if (userVersion !== 12) throw new Error(`fixture user_version=${userVersion}, expected 12`);
++db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
++db.close();
++
++for (const suffix of ["-wal", "-shm"]) {
++  if (existsSync(schemaDb + suffix)) rmSync(schemaDb + suffix, { force: true });
++}
++
++mkdirSync(dirname(outPath), { recursive: true });
++const bytes = readFileSync(schemaDb);
++writeFileSync(outPath, bytes);
++rmSync(work, { recursive: true, force: true });
++
++console.log(JSON.stringify({
++  out: outPath,
++  bytes: bytes.length,
++  sha256: createHash("sha256").update(bytes).digest("hex"),
++  user_version: Number(userVersion),
++  legacy_lib_sha256: createHash("sha256").update(readFileSync(legacyLib)).digest("hex"),
++  tables: tables.length,
++}, null, 2));
+diff --git a/snapshot/lib/clock.mjs b/snapshot/lib/clock.mjs
+new file mode 100644
+index 0000000..949cc02
+--- /dev/null
++++ b/snapshot/lib/clock.mjs
+@@ -0,0 +1,55 @@
++/**
++ * Fixed clock for snapshot runs.
++ *
++ * The legacy bundle reads the wall clock through `Date.now()` and `new Date()`
++ * (no-argument constructor). Both are pinned to one instant so recordings are
++ * byte-identical across runs and machines. Argument-taking `new Date(x)` and
++ * static helpers (`Date.parse`, `Date.UTC`) keep their real behaviour.
++ */
++
++const RealDate = Date;
++export const FIXED_CLOCK_MS = RealDate.parse("2026-01-15T04:00:00.000Z");
++export const FIXED_CLOCK_ISO = "2026-01-15T04:00:00.000Z";
++export const FIXED_TIMEZONE = "Asia/Shanghai";
++export const FIXED_LOCALE = "zh";
++
++let currentNow = FIXED_CLOCK_MS;
++let installed = false;
++
++class FixedDate extends RealDate {
++  constructor(...args) {
++    if (args.length === 0) super(currentNow);
++    else super(...args);
++  }
++
++  static now() {
++    return currentNow;
++  }
++}
++
++/** Install the override (idempotent). Must run before the legacy bundle is imported. */
++export function installFixedClock(initialMs = FIXED_CLOCK_MS) {
++  currentNow = initialMs;
++  if (!installed) {
++    globalThis.Date = FixedDate;
++    installed = true;
++  }
++}
++
++/** Move the pinned clock to another instant (used only by runner setup). */
++export function setClockNow(ms) {
++  currentNow = ms;
++}
++
++/** Current pinned instant. */
++export function clockNow() {
++  return currentNow;
++}
++
++/** Restore the real Date constructor. */
++export function restoreClock() {
++  if (installed) {
++    globalThis.Date = RealDate;
++    installed = false;
++  }
++}
+diff --git a/snapshot/lib/fs-shim-install.mjs b/snapshot/lib/fs-shim-install.mjs
+new file mode 100644
+index 0000000..92a1d05
+--- /dev/null
++++ b/snapshot/lib/fs-shim-install.mjs
+@@ -0,0 +1,30 @@
++/**
++ * Register the `node:fs` shim for the legacy bundle. Must run before the
++ * legacy bundle is imported. Also exposes helpers to set/clear the fixed stat
++ * instant for the runner's temporary directory.
++ */
++
++import { register } from "node:module";
++import { pathToFileURL } from "node:url";
++
++const FAKE_KEY = Symbol.for("reloom.snapshot.fsStat");
++let registeredFor = "";
++
++/** Register the hook for one exact legacy bundle path (idempotent per path). */
++export function registerFsShim(legacyLibPath) {
++  const legacyUrl = pathToFileURL(legacyLibPath).href;
++  if (registeredFor === legacyUrl) return;
++  register(new URL("./fs-shim-loader.mjs", import.meta.url), import.meta.url, {
++    data: { legacyUrl },
++  });
++  registeredFor = legacyUrl;
++}
++
++/** Pin stat mtimes for paths under `dir` to `ms`. */
++export function pinStatTimes(dir, ms) {
++  globalThis[FAKE_KEY] = { dir, ms };
++}
++
++export function clearStatTimes() {
++  delete globalThis[FAKE_KEY];
++}
+diff --git a/snapshot/lib/fs-shim-loader.mjs b/snapshot/lib/fs-shim-loader.mjs
+new file mode 100644
+index 0000000..31a8f2c
+--- /dev/null
++++ b/snapshot/lib/fs-shim-loader.mjs
+@@ -0,0 +1,19 @@
++/**
++ * Module loader hook that maps the legacy bundle's `node:fs` import to
++ * `fs-shim.mjs`. Only the exact legacy bundle module URL is redirected;
++ * every other `node:fs` import in the process stays untouched.
++ */
++
++const shimUrl = new URL("./fs-shim.mjs", import.meta.url).href;
++let legacyUrl = "";
++
++export function initialize(data) {
++  legacyUrl = typeof data?.legacyUrl === "string" ? data.legacyUrl : "";
++}
++
++export async function resolve(specifier, context, nextResolve) {
++  if (specifier === "node:fs" && legacyUrl.length > 0 && context.parentURL === legacyUrl) {
++    return { url: shimUrl, shortCircuit: true };
++  }
++  return nextResolve(specifier, context);
++}
+diff --git a/snapshot/lib/fs-shim.mjs b/snapshot/lib/fs-shim.mjs
+new file mode 100644
+index 0000000..f3a89f3
+--- /dev/null
++++ b/snapshot/lib/fs-shim.mjs
+@@ -0,0 +1,51 @@
++/**
++ * `node:fs` shim used only for the legacy plugin bundle's imports.
++ *
++ * The legacy `memory_doctor` prints the store file's mtime and the WAL file's
++ * mtime, obtained through `statSync().mtimeMs`. Those are wall-clock values
++ * written by the OS and cannot be pinned through the `Date` override the way
++ * `Date.now()` can. To keep recordings byte-identical, `statSync` reports a
++ * fixed instant for files inside the runner-created temporary directory; every
++ * other field (size, mode, isFile(), ...) and every path outside that
++ * directory keep the real result.
++ *
++ * Scope: only `statSync` is wrapped, only when the path is the runner's temp
++ * directory or a descendant. No other fs function is altered.
++ */
++
++const realFs = process.getBuiltinModule("node:fs");
++const FAKE_KEY = Symbol.for("reloom.snapshot.fsStat");
++const realStatSync = realFs.statSync;
++
++function inside(value, prefix) {
++  if (typeof value !== "string" || typeof prefix !== "string" || prefix.length === 0) return false;
++  return value === prefix || value.startsWith(prefix + "\\") || value.startsWith(prefix + "/");
++}
++
++export function statSync(path, options) {
++  const stats = realStatSync(path, options);
++  const config = globalThis[FAKE_KEY];
++  if (config === undefined || !inside(String(path), config.dir)) return stats;
++  return new Proxy(stats, {
++    get(target, prop) {
++      if (prop === "mtimeMs" || prop === "ctimeMs" || prop === "atimeMs" || prop === "birthtimeMs") {
++        return config.ms;
++      }
++      if (prop === "mtime" || prop === "ctime" || prop === "atime" || prop === "birthtime") {
++        return new Date(config.ms);
++      }
++      const value = Reflect.get(target, prop, target);
++      return typeof value === "function" ? value.bind(target) : value;
++    },
++  });
++}
++
++export const copyFileSync = realFs.copyFileSync;
++export const existsSync = realFs.existsSync;
++export const mkdirSync = realFs.mkdirSync;
++export const mkdtempSync = realFs.mkdtempSync;
++export const readdirSync = realFs.readdirSync;
++export const readFileSync = realFs.readFileSync;
++export const realpathSync = realFs.realpathSync;
++export const rmSync = realFs.rmSync;
++export const writeFileSync = realFs.writeFileSync;
+diff --git a/snapshot/lib/llm-stub.mjs b/snapshot/lib/llm-stub.mjs
+new file mode 100644
+index 0000000..916f1f4
+--- /dev/null
++++ b/snapshot/lib/llm-stub.mjs
+@@ -0,0 +1,37 @@
++/**
++ * Stand-in for the host `llm` service.
++ *
++ * The legacy bundle reads `ctx.get("llm", false)` and consumes
++ * `listProviders`, `listModels` and `stream`. This stub never touches the
++ * network and replies with one fixed string so any model-backed path stays
++ * deterministic. Every request's system/prompt is recorded (full text) for
++ * `result.json.llmCalls`.
++ */
++
++export const STUB_LLM_REPLY = "SNAPSHOT_LLM_STUB";
++
++export function createStubLlm(calls = []) {
++  return {
++    calls,
++    listProviders: () => [{ id: "stub-provider" }],
++    listModels: async () => [{ id: "stub-model" }],
++    async *stream(request) {
++      const prompt = (request.messages ?? [])
++        .flatMap((message) =>
++          (message.content ?? [])
++            .filter((block) => block?.type === "text")
++            .map((block) => String(block.text ?? ""))
++        )
++        .join("\n");
++      calls.push({
++        maxTokens: request.maxTokens ?? null,
++        model: request.model ?? null,
++        prompt,
++        provider: request.provider ?? null,
++        system: request.system ?? null,
++      });
++      yield { type: "text-delta", text: STUB_LLM_REPLY };
++      yield { type: "finish", reason: { kind: "stop" } };
++    },
++  };
++}
+diff --git a/snapshot/lib/runner.mjs b/snapshot/lib/runner.mjs
+new file mode 100644
+index 0000000..74ad714
+--- /dev/null
++++ b/snapshot/lib/runner.mjs
+@@ -0,0 +1,320 @@
++/**
++ * Shared runner for snapshot recording and verification.
++ *
++ * For every case: copy the fixture into a fresh temp directory, pin the clock
++ * and stat times, boot a fresh adapter instance against the copy, run optional
++ * setup steps, execute the case, dispose, then capture effects by diffing the
++ * product tables against the fixture baseline.
++ */
++
++import { mkdtempSync, existsSync, readFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { DatabaseSync } from "node:sqlite";
++import { FIXED_CLOCK_ISO, FIXED_CLOCK_MS, FIXED_LOCALE, FIXED_TIMEZONE, clockNow, setClockNow } from "./clock.mjs";
++import { pinStatTimes, clearStatTimes } from "./fs-shim-install.mjs";
++import { createStubLlm } from "./llm-stub.mjs";
++import { canonicalJson, ensureDir, removeDir, sha256File, sha256Hex, writeBytes, writeText } from "./util.mjs";
++
++export const FIXED_STAT_MS = FIXED_CLOCK_MS - 3600_000;
++
++/** Product data tables captured in effects.json (operational tables excluded). */
++export const PRODUCT_TABLES = [
++  "identities", "identity_claims", "sessions", "l0", "l0_due", "facts", "preferences",
++  "events", "event_facts", "diary", "narrative", "persona_zones", "persona_overlays",
++  "persona_history", "impressions", "loom_docs", "loom_hooks", "loom_links",
++  "arc_event", "arc_l0", "arc_ref", "arc_tool", "memory_edges",
++];
++
++export function deepMerge(base, override) {
++  if (override === undefined) return structuredClone(base);
++  if (override === null || typeof override !== "object" || Array.isArray(override)) return structuredClone(override);
++  const out = base !== null && typeof base === "object" && !Array.isArray(base) ? { ...base } : {};
++  for (const [key, value] of Object.entries(override)) {
++    out[key] = deepMerge(out[key], value);
++  }
++  return out;
++}
++
++/** Dump product tables from a database file. */
++export function dumpProductState(dbPath) {  const db = new DatabaseSync(dbPath, { readOnly: true });
++  try {
++    const existing = new Set(
++      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name)
++    );
++    const state = {};
++    for (const table of PRODUCT_TABLES) {
++      if (!existing.has(table)) continue;
++      const info = db.prepare(`PRAGMA table_info("${table}")`).all();
++      const pk = info.filter((column) => Number(column.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)).map((column) => column.name);
++      const orderBy = (pk.length > 0 ? pk : [info[0].name]).map((name) => `"${name}"`).join(", ");
++      const rows = db.prepare(`SELECT * FROM "${table}" ORDER BY ${orderBy}`).all().map((row) => {
++        const clean = {};
++        for (const [key, value] of Object.entries(row)) clean[key] = value instanceof Uint8Array ? Buffer.from(value).toString("base64") : value;
++        return clean;
++      });
++      state[table] = { pk: pk.length > 0 ? pk : [info[0]?.name ?? "rowid"], rows };
++    }
++    return state;
++  } finally {
++    db.close();
++  }
++}
++
++function rowKey(pk, row) {
++  return JSON.stringify(pk.map((column) => row[column] ?? null));
++}
++
++/** Diff two product-state dumps into effects.json shape. */
++export function effectsBetween(before, after) {
++  const tables = [];
++  for (const table of Object.keys(after).sort()) {
++    const a = after[table];
++    const b = before[table];
++    if (a === undefined) continue;
++    const beforeRows = b?.rows ?? [];
++    const pk = a.pk;
++    const beforeMap = new Map(beforeRows.map((row) => [rowKey(pk, row), row]));
++    const afterMap = new Map(a.rows.map((row) => [rowKey(pk, row), row]));
++    const upserted = [];
++    for (const [key, row] of afterMap) {
++      const old = beforeMap.get(key);
++      if (old === undefined || JSON.stringify(old) !== JSON.stringify(row)) upserted.push(row);
++    }
++    const deleted = [];
++    for (const [key, row] of beforeMap) {
++      if (!afterMap.has(key)) deleted.push(row);
++    }
++    if (upserted.length > 0 || deleted.length > 0) {
++      tables.push({ table, upserted, deleted });
++    }
++  }
++  return tables.length === 0 ? { mutated: false } : { mutated: true, tables };
++}
++
++export function effectsBytes(effects) {
++  if (effects.mutated === false) return Buffer.from(`${JSON.stringify(effects)}\n`, "utf8");
++  return Buffer.from(canonicalJson(effects), "utf8");
++}
++
++/**
++ * Read fixture metadata (user_version + product-table baseline dump) from a
++ * throwaway copy so the fixture directory is never opened by SQLite itself.
++ */
++export function inspectFixtureCopy(fixturePath) {
++  const tempDir = mkdtempSync(join(tmpdir(), "reloom-snap-meta-"));
++  const copy = join(tempDir, "base.db");
++  try {
++    writeBytes(copy, readFileSync(fixturePath));
++    const db = new DatabaseSync(copy);
++    let userVersion;
++    try {
++      userVersion = Number(db.prepare("PRAGMA user_version").get().user_version);
++      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
++    } finally {
++      db.close();
++    }
++    const baselineDump = dumpProductState(copy);
++    return { userVersion, baselineDump };
++  } finally {
++    removeDir(tempDir);
++  }
++}
++
++function normalizeOutput(text, tempDir) {
++  const variants = [...new Set([
++    tempDir,
++    tempDir.replaceAll("\\", "/"),
++    JSON.stringify(tempDir).slice(1, -1),
++  ])].filter((value) => value.length > 0).sort((a, b) => b.length - a.length);
++  let out = text;
++  for (const variant of variants) out = out.replaceAll(variant, "<TMPDIR>");
++  return out;
++}
++
++/** Parse the ordered result lines of a memory_search return into a structured sequence. */
++export function parseSearchSequence(text) {
++  const sequence = [];
++  for (const line of text.split("\n")) {
++    const match = /^(\d+)\. \[([^\]]+)\] (.*?)\s+\(#([A-Za-z0-9-]+)\)(.*)$/u.exec(line);
++    if (match === null) continue;
++    const ref = match[4];
++    sequence.push({
++      id: ref.slice(1),
++      index: Number(match[1]),
++      kind: ref[0],
++      line,
++      meta: match[2],
++      ref,
++    });
++  }
++  return sequence;
++}
++
++function setupStep({ adapter, step, caseSession, caseClock }) {
++  const sessionId = step.session ?? caseSession;
++  if (step.action === "call") {
++    setClockNow(caseClock);
++    return adapter.call(step.tool, step.args ?? {}, sessionId);
++  }
++  if (step.action === "turn") {
++    setClockNow(caseClock);
++    const at = typeof step.at === "string" ? Date.parse(step.at) : step.at;
++    if (!Number.isFinite(at)) throw new Error(`turn setup needs an ISO 'at' timestamp (case ${step.tool ?? "?"})`);
++    return adapter.turn(sessionId, {
++      user: step.user,
++      assistant: step.assistant,
++      at,
++      turn: step.turn,
++    });
++  }
++  throw new Error(`unknown setup action: ${JSON.stringify(step)}`);
++}
++
++/**
++ * Execute one case against a fresh copy of the fixture.
++ * @returns { id, layer, tool, args, status, outputText, thrown, effects, effectsHash, result, llmCalls }
++ */
++export async function runOneCase({ caseDef, fixturePath, fixtureSha256, createAdapter, baselineDump }) {
++  const tempDir = mkdtempSync(join(tmpdir(), "reloom-snap-"));
++  const dbPath = join(tempDir, "loom.db");
++  const previousDshHome = process.env.DSH_HOME;
++  const caseSession = caseDef.session ?? "s-master";
++  const clockOffset = Number(caseDef.clockOffsetMs ?? 0);
++  const caseClock = FIXED_CLOCK_MS + clockOffset;
++  setClockNow(caseClock);
++  pinStatTimes(tempDir, FIXED_STAT_MS);
++  process.env.DSH_HOME = join(tempDir, "dsh-home");
++  ensureDir(process.env.DSH_HOME);
++  writeBytes(dbPath, readFileSync(fixturePath));
++
++  let adapter;
++  try {
++    const llm = createStubLlm([]);
++    const config = deepMerge({ timezone: FIXED_TIMEZONE, locale: FIXED_LOCALE }, caseDef.config ?? {});
++    config.path = dbPath;
++    adapter = await createAdapter({ dbPath, config, llm });
++    for (const step of caseDef.setup ?? []) {
++      setClockNow(caseClock);
++      await setupStep({ adapter, step, caseSession, caseClock });
++    }
++    setClockNow(caseClock);
++
++    let status = "returned";
++    let outputText = "";
++    let thrown = null;
++    try {
++      if (caseDef.block !== undefined) {
++        const value = adapter.block(caseDef.block, caseSession);
++        outputText = value === undefined || value === null ? "" : String(value);
++      } else {
++        const value = await adapter.call(caseDef.tool, caseDef.args ?? {}, caseSession);
++        if (typeof value !== "string") {
++          throw new Error(`tool ${caseDef.tool} returned non-string (${typeof value}); P0-1 expects string returns`);
++        }
++        outputText = value;
++      }
++    } catch (error) {
++      status = "thrown";
++      thrown = {
++        message: String(error?.message ?? error),
++        name: String(error?.name ?? "Error"),
++      };
++    }
++
++    const normalized = normalizeOutput(outputText, tempDir);
++    const outputBytes = status === "returned" ? Buffer.from(normalized, "utf8") : null;
++
++    for (const sanitized of caseDef.scrubIds ?? []) {
++      // Reserved: none of the P0-1 cases use it. Normalization beyond <TMPDIR> is not allowed.
++      void sanitized;
++    }
++
++    const disposeErrors = adapter.dispose();
++    if (Array.isArray(disposeErrors) && disposeErrors.length > 0) {
++      throw new Error(`dispose failed: ${disposeErrors.map((error) => String(error?.message ?? error)).join("; ")}`);
++    }
++    adapter = undefined;
++
++    const afterDump = dumpProductState(dbPath);
++    const effects = effectsBetween(baselineDump, afterDump);
++    const effBytes = effectsBytes(effects);
++    const effectsSha256 = sha256Hex(effBytes);
++    const llmCalls = llm.calls.map((call) => ({ ...call }));
++
++    const args = caseDef.block !== undefined
++      ? { block: caseDef.block, ...(caseDef.args ?? {}) }
++      : (caseDef.args ?? {});
++    const result = {
++      args,
++      clock: new Date(caseClock).toISOString(),
++      effectsSha256,
++      fixtureSha256,
++      id: caseDef.id,
++      layer: caseDef.layer,
++      llmCalls,
++      outputBytes: outputBytes === null ? 0 : outputBytes.length,
++      outputSha256: outputBytes === null ? null : sha256Hex(outputBytes),
++      status,
++      timezone: FIXED_TIMEZONE,
++      tool: caseDef.block !== undefined ? `prompt:${caseDef.block}` : caseDef.tool,
++    };
++    return {
++      args,
++      effects,
++      effectsBytes: effBytes,
++      effectsSha256,
++      id: caseDef.id,
++      layer: caseDef.layer,
++      llmCalls,
++      outputBytes,
++      result,
++      status,
++      thrown,
++      tool: result.tool,
++      clockNow: clockNow(),
++    };
++  } finally {
++    if (adapter !== undefined) {
++      try {
++        adapter.dispose();
++      } catch {
++        // best effort on error path
++      }
++    }
++    clearStatTimes();
++    if (previousDshHome === undefined) delete process.env.DSH_HOME;
++    else process.env.DSH_HOME = previousDshHome;
++    removeDir(tempDir);
++  }
++}
++
++/** Write the files for one case into `casesDir/<caseId>/`. Returns file hashes. */
++export function writeCaseFiles(casesDir, run) {
++  const dir = join(casesDir, run.id);
++  ensureDir(dir);
++  if (run.status === "returned") {
++    writeBytes(join(dir, "output.txt"), run.outputBytes);
++  } else {
++    writeText(join(dir, "thrown.json"), canonicalJson(run.thrown));
++  }
++  writeBytes(join(dir, "effects.json"), run.effectsBytes);
++  const resultBytes = Buffer.from(canonicalJson(run.result), "utf8");
++  writeBytes(join(dir, "result.json"), resultBytes);
++  return {
++    effectsSha256: run.effectsSha256,
++    outputSha256: run.result.outputSha256,
++    resultSha256: sha256Hex(resultBytes),
++  };
++}
++
++export function loadJson(path) {
++  return JSON.parse(readFileSync(path, "utf8"));
++}
++
++export function requireFile(path, label) {
++  if (!existsSync(path)) throw new Error(`${label} not found: ${path}`);
++  return path;
++}
++
++export { sha256File, sha256Hex };
+diff --git a/snapshot/lib/util.mjs b/snapshot/lib/util.mjs
+new file mode 100644
+index 0000000..0c3ef66
+--- /dev/null
++++ b/snapshot/lib/util.mjs
+@@ -0,0 +1,73 @@
++/**
++ * Shared helpers for the snapshot runner: hashing, canonical JSON, directory
++ * walking, deterministic output writes.
++ */
++
++import { createHash } from "node:crypto";
++import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { dirname, join, relative } from "node:path";
++
++export function sha256Hex(data) {
++  return createHash("sha256").update(data).digest("hex");
++}
++
++export function sha256File(path) {
++  return sha256Hex(readFileSync(path));
++}
++
++/** JSON with object keys sorted recursively and 2-space indent, LF newline. */
++export function canonicalJson(value) {
++  return `${JSON.stringify(sortKeys(value), null, 2)}\n`;
++}
++
++export function sortKeys(value) {
++  if (Array.isArray(value)) return value.map(sortKeys);
++  if (value !== null && typeof value === "object") {
++    const out = {};
++    for (const key of Object.keys(value).sort()) out[key] = sortKeys(value[key]);
++    return out;
++  }
++  return value;
++}
++
++export function ensureDir(path) {
++  mkdirSync(path, { recursive: true });
++}
++
++export function writeText(path, text) {
++  ensureDir(dirname(path));
++  writeFileSync(path, text, "utf8");
++}
++
++export function writeBytes(path, bytes) {
++  ensureDir(dirname(path));
++  writeFileSync(path, bytes);
++}
++
++/**
++ * List files under a directory as sorted POSIX-style relative paths.
++ * Used to compare two recording directories byte for byte.
++ */
++export function listFiles(root) {
++  const out = [];
++  const walk = (dir) => {
++    for (const name of readdirSync(dir).sort()) {
++      const full = join(dir, name);
++      const info = statSync(full);
++      if (info.isDirectory()) walk(full);
++      else out.push(relative(root, full).split("\\").join("/"));
++    }
++  };
++  if (statSync(root, { throwIfNoEntry: false }) === undefined) return out;
++  walk(root);
++  return out.sort();
++}
++
++export function copyFile(src, dst) {
++  ensureDir(dirname(dst));
++  writeFileSync(dst, readFileSync(src));
++}
++
++export function removeDir(path) {
++  rmSync(path, { recursive: true, force: true });
++}
+diff --git a/snapshot/record.mjs b/snapshot/record.mjs
+new file mode 100644
+index 0000000..5029f13
+--- /dev/null
++++ b/snapshot/record.mjs
+@@ -0,0 +1,240 @@
++/**
++ * Snapshot recorder (P0-1): records the legacy bundle's observable outputs
++ * into a candidate golden directory.
++ *
++ * Usage:
++ *   node snapshot/record.mjs --legacy <old-repo>/lib/index.js \
++ *     [--fixture snapshot/fixture/base.db] [--cases snapshot/cases/cases.json] \
++ *     [--allowlist snapshot/allowlist.json] [--out snapshot/golden]
++ *
++ * Read-only with respect to the legacy repository and the fixture: the fixture
++ * is copied into a fresh temp directory per case and never opened in place.
++ * Refuses to run if the fixture's sha256 changes during recording.
++ */
++
++import { readFileSync, existsSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++import { FIXED_CLOCK_ISO, FIXED_LOCALE, FIXED_TIMEZONE, installFixedClock } from "./lib/clock.mjs";
++import { registerFsShim, pinStatTimes, clearStatTimes } from "./lib/fs-shim-install.mjs";
++import { createStubLlm } from "./lib/llm-stub.mjs";
++import { FIXED_STAT_MS, inspectFixtureCopy, loadJson, parseSearchSequence, runOneCase, writeCaseFiles } from "./lib/runner.mjs";
++import { createLegacyAdapter, loadLegacyModule } from "./adapters/legacy.mjs";
++import {
++  canonicalJson,
++  ensureDir,
++  removeDir,
++  sha256File,
++  sha256Hex,
++  writeBytes,
++  writeText,
++} from "./lib/util.mjs";
++
++const snapshotDir = dirname(fileURLToPath(import.meta.url));
++
++function parseArgs(argv) {
++  const out = {};
++  for (let i = 0; i < argv.length; i += 1) {
++    const arg = argv[i];
++    if (!arg.startsWith("--")) throw new Error(`unexpected argument: ${arg}`);
++    const key = arg.slice(2);
++    const value = argv[i + 1];
++    if (value === undefined || value.startsWith("--")) throw new Error(`missing value for --${key}`);
++    out[key] = value;
++    i += 1;
++  }
++  return out;
++}
++
++function normalizeTextForSearch(outputBytes) {
++  return outputBytes.toString("utf8");
++}
++
++function allowlistRefs(allowlistPath) {
++  if (!existsSync(allowlistPath)) return { sha: null, refs: new Map() };
++  const bytes = readFileSync(allowlistPath);
++  const data = JSON.parse(bytes.toString("utf8"));
++  const refs = new Map();
++  for (const entry of data.entries ?? []) {
++    if (typeof entry.caseId === "string" && typeof entry.decisionRef === "string") {
++      refs.set(entry.caseId, entry.decisionRef);
++    }
++  }
++  return { sha: sha256Hex(bytes), refs };
++}
++
++/**
++ * Capture the prompt-block registration surface (kind/order/required) for the
++ * named blocks that the legacy plugin installs. Deterministic: fresh temp copy,
++ * fixed config, blocks sorted by (order, name).
++ */
++async function capturePromptSurface({ mod, fixturePath }) {
++  const tempDir = join(tmpdir(), `reloom-snap-surface-${process.pid}`);
++  const dbPath = join(tempDir, "loom.db");
++  const previousDshHome = process.env.DSH_HOME;
++  removeDir(tempDir);
++  ensureDir(tempDir);
++  pinStatTimes(tempDir, FIXED_STAT_MS);
++  process.env.DSH_HOME = join(tempDir, "dsh-home");
++  ensureDir(process.env.DSH_HOME);
++  writeBytes(dbPath, readFileSync(fixturePath));
++  let adapter;
++  try {
++    const llm = createStubLlm([]);
++    const config = { timezone: FIXED_TIMEZONE, locale: FIXED_LOCALE, path: dbPath };
++    adapter = await createLegacyAdapter({ mod, dbPath, config, llm });
++    for (const sessionId of ["s-master", "s-lin", "s-new"]) adapter.agentOf(sessionId);
++    const blocks = [];
++    for (const [name, spec] of adapter.shared.sections) {
++      if (!name.startsWith("memory-loom:")) continue;
++      blocks.push({
++        name,
++        kind: "section",
++        order: typeof spec.order === "number" ? spec.order : null,
++        required: typeof spec.required === "boolean" ? spec.required : null,
++        interpolate: spec.interpolate ?? null,
++      });
++    }
++    for (const [name, spec] of adapter.shared.contexts) {
++      if (!name.startsWith("memory-loom:")) continue;
++      blocks.push({
++        name,
++        kind: "context",
++        order: typeof spec.order === "number" ? spec.order : null,
++        required: typeof spec.required === "boolean" ? spec.required : null,
++        interpolate: spec.interpolate ?? null,
++      });
++    }
++    blocks.sort((a, b) => {
++      const ao = a.order ?? Number.POSITIVE_INFINITY;
++      const bo = b.order ?? Number.POSITIVE_INFINITY;
++      if (ao !== bo) return ao - bo;
++      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
++    });
++    blocks.forEach((block, index) => {
++      block.concatIndex = index;
++    });
++    return {
++      schemaVersion: 1,
++      note:
++        "Prompt-block registration metadata captured from the legacy plugin. " +
++        "concatOrder sorts blocks by declared `order` ascending, ties by name; " +
++        "the host concatenates blocks in this relative order (sections/contexts merged).",
++      blocks,
++      concatOrder: blocks.map((block) => block.name),
++    };
++  } finally {
++    if (adapter !== undefined) {
++      try {
++        adapter.dispose();
++      } catch {
++        // best effort
++      }
++    }
++    clearStatTimes();
++    if (previousDshHome === undefined) delete process.env.DSH_HOME;
++    else process.env.DSH_HOME = previousDshHome;
++    removeDir(tempDir);
++  }
++}
++
++async function main() {
++  const args = parseArgs(process.argv.slice(2));
++  if (args.legacy === undefined) throw new Error("--legacy <path to old lib/index.js> is required");
++  const legacyPath = resolve(args.legacy);
++  const fixturePath = resolve(args.fixture ?? join(snapshotDir, "fixture", "base.db"));
++  const casesPath = resolve(args.cases ?? join(snapshotDir, "cases", "cases.json"));
++  const allowlistPath = resolve(args.allowlist ?? join(snapshotDir, "allowlist.json"));
++  const outDir = resolve(args.out ?? join(snapshotDir, "golden"));
++
++  if (!existsSync(legacyPath)) throw new Error(`legacy entry not found: ${legacyPath}`);
++  if (!existsSync(fixturePath)) throw new Error(`fixture not found: ${fixturePath}`);
++  if (!existsSync(casesPath)) throw new Error(`cases file not found: ${casesPath}`);
++
++  process.env.TZ = FIXED_TIMEZONE;
++  installFixedClock();
++  registerFsShim(legacyPath);
++
++  const fixtureShaBefore = sha256File(fixturePath);
++  const { userVersion, baselineDump } = inspectFixtureCopy(fixturePath);
++  const legacyLibSha256 = sha256File(legacyPath);
++  const casesJson = loadJson(casesPath);
++  if (!Array.isArray(casesJson.cases)) throw new Error("cases.json must contain a cases array");
++  const cases = [...casesJson.cases].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
++  const ids = new Set();
++  for (const item of cases) {
++    if (ids.has(item.id)) throw new Error(`duplicate case id: ${item.id}`);
++    ids.add(item.id);
++  }
++
++  const mod = await loadLegacyModule(legacyPath);
++  const allow = allowlistRefs(allowlistPath);
++
++  removeDir(outDir);
++  ensureDir(outDir);
++
++  const manifestCases = [];
++  const searchSequences = {};
++  for (const caseDef of cases) {
++    const run = await runOneCase({
++      caseDef,
++      fixturePath,
++      fixtureSha256: fixtureShaBefore,
++      baselineDump,
++      createAdapter: ({ dbPath, config, llm }) => createLegacyAdapter({ mod, dbPath, config, llm }),
++    });
++    const hashes = writeCaseFiles(join(outDir, "cases"), run);
++    if (caseDef.tool === "memory_search" && run.status === "returned") {
++      searchSequences[caseDef.id] = parseSearchSequence(normalizeTextForSearch(run.outputBytes));
++    }
++    manifestCases.push({
++      id: caseDef.id,
++      layer: caseDef.layer,
++      status: run.status,
++      outputSha256: hashes.outputSha256,
++      resultSha256: hashes.resultSha256,
++      effectsSha256: hashes.effectsSha256,
++      allowlistRef: allow.refs.get(caseDef.id) ?? null,
++    });
++  }
++
++  const promptSurface = await capturePromptSurface({ mod, fixturePath });
++  writeText(join(outDir, "prompt-surface.json"), canonicalJson(promptSurface));
++  writeText(join(outDir, "search-sequences.json"), canonicalJson(searchSequences));
++
++  const fixtureShaAfter = sha256File(fixturePath);
++  if (fixtureShaAfter !== fixtureShaBefore) {
++    throw new Error(`fixture changed during recording: ${fixtureShaBefore} -> ${fixtureShaAfter}`);
++  }
++
++  const manifest = {
++    schemaVersion: 1,
++    goldenVersion: "candidate",
++    legacyLibSha256,
++    fixtureSha256: fixtureShaBefore,
++    fixtureUserVersion: userVersion,
++    clock: FIXED_CLOCK_ISO,
++    timezone: FIXED_TIMEZONE,
++    locale: FIXED_LOCALE,
++    nodeVersion: process.versions.node,
++    normalization: [
++      "runner-created temp directory path -> <TMPDIR> (all path separator spellings)",
++    ],
++    allowlistSha256: allow.sha,
++    promptSurfaceSha256: sha256Hex(Buffer.from(canonicalJson(promptSurface), "utf8")),
++    searchSequencesSha256: sha256Hex(Buffer.from(canonicalJson(searchSequences), "utf8")),
++    cases: manifestCases,
++  };
++  writeText(join(outDir, "manifest.json"), canonicalJson(manifest));
++
++  process.stdout.write(
++    `recorded ${manifestCases.length} cases -> ${outDir}\n` +
++      `node ${process.versions.node} | fixture ${fixtureShaBefore} (user_version ${userVersion}) | legacy ${legacyLibSha256}\n`,
++  );
++}
++
++main().catch((error) => {
++  process.stderr.write(`record failed: ${error?.stack ?? error}\n`);
++  process.exit(1);
++});
+diff --git a/snapshot/verify.mjs b/snapshot/verify.mjs
+new file mode 100644
+index 0000000..92b7092
+--- /dev/null
++++ b/snapshot/verify.mjs
+@@ -0,0 +1,453 @@
++/**
++ * Snapshot verifier: replays the golden cases against an implementation and
++ * compares outputs byte for byte.
++ *
++ * Usage:
++ *   node snapshot/verify.mjs --impl <old-repo>/lib/index.js \
++ *     [--golden snapshot/golden] [--allowlist snapshot/allowlist.json] \
++ *     [--fixture snapshot/fixture/base.db] [--only <caseId...>]
++ *
++ * `--impl` may be:
++ *   - a legacy bundle entry (lib/index.js) loaded through adapters/legacy.mjs;
++ *   - a module exporting `createSnapshotAdapter({ dbPath, config, llm })`
++ *     (see adapters/next.mjs, placeholder in P0-1).
++ *
++ * Exit codes: 0 = all selected cases match (or allowed by signed allowlist);
++ *             1 = at least one non-allowlisted difference / pending full run;
++ *             2 = environment or usage error (including fixture sha mismatch).
++ */
++
++import { existsSync, readFileSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
++import { fileURLToPath, pathToFileURL } from "node:url";
++import { FIXED_LOCALE, FIXED_TIMEZONE, installFixedClock } from "./lib/clock.mjs";
++import { registerFsShim } from "./lib/fs-shim-install.mjs";
++import { createStubLlm } from "./lib/llm-stub.mjs";
++import { inspectFixtureCopy, loadJson, parseSearchSequence, runOneCase } from "./lib/runner.mjs";
++import { createLegacyAdapter, loadLegacyModule } from "./adapters/legacy.mjs";
++import { canonicalJson, sha256File, sha256Hex } from "./lib/util.mjs";
++
++const snapshotDir = dirname(fileURLToPath(import.meta.url));
++
++class EnvError extends Error {}
++class CheckError extends Error {}
++
++const args = parseArgs(process.argv.slice(2));
++
++function parseArgs(argv) {
++  const out = {};
++  for (let i = 0; i < argv.length; i += 1) {
++    const arg = argv[i];
++    if (!arg.startsWith("--")) throw new EnvError(`unexpected argument: ${arg}`);
++    const key = arg.slice(2);
++    const value = argv[i + 1];
++    if (value === undefined || value.startsWith("--")) throw new EnvError(`missing value for --${key}`);
++    if (key === "only") {
++      out.only = [...(out.only ?? []), ...value.split(",").filter(Boolean)];
++    } else {
++      out[key] = value;
++    }
++    i += 1;
++  }
++  return out;
++}
++
++function loadAllowlist(allowlistPath) {
++  if (!existsSync(allowlistPath)) return { sha: null, entries: new Map() };
++  const bytes = readFileSync(allowlistPath);
++  const data = JSON.parse(bytes.toString("utf8"));
++  if (data.version !== 1 || !Array.isArray(data.entries)) {
++    throw new EnvError(`allowlist malformed: ${allowlistPath}`);
++  }
++  const entries = new Map();
++  for (const entry of data.entries) {
++    if (typeof entry.caseId !== "string" || entry.caseId.length === 0) {
++      throw new EnvError("allowlist entry without caseId");
++    }
++    if (entries.has(entry.caseId)) {
++      throw new EnvError(`allowlist has duplicate caseId: ${entry.caseId}`);
++    }
++    entries.set(entry.caseId, entry);
++  }
++  return { sha: sha256Hex(bytes), entries };
++}
++
++function isSigned(entry) {
++  return (
++    typeof entry.decisionRef === "string" &&
++    entry.decisionRef.length > 0 &&
++    typeof entry.approvedBy === "string" &&
++    entry.approvedBy.length > 0 &&
++    typeof entry.approvedOn === "string" &&
++    entry.approvedOn.length > 0 &&
++    typeof entry.oldSha256 === "string" &&
++    entry.oldSha256.length > 0
++  );
++}
++
++function createNextFactoryAdapter(implModule) {
++  return async ({ dbPath, config, llm }) => {
++    const adapter = await implModule.createSnapshotAdapter({ dbPath, config, llm });
++    if (
++      adapter === null ||
++      typeof adapter !== "object" ||
++      typeof adapter.call !== "function" ||
++      typeof adapter.block !== "function" ||
++      typeof adapter.turn !== "function" ||
++      typeof adapter.dispose !== "function"
++    ) {
++      throw new Error("adapter module createSnapshotAdapter() returned an invalid adapter");
++    }
++    return adapter;
++  };
++}
++
++function hexOf(value) {
++  return value === null || value === undefined ? "null" : value;
++}
++
++function compareCase(goldenDir, run) {
++  const caseDir = join(goldenDir, "cases", run.id);
++  const issues = [];
++  const goldenResultBytes = readFileSync(join(caseDir, "result.json"));
++  const goldenResult = JSON.parse(goldenResultBytes.toString("utf8"));
++  const actualResultBytes = Buffer.from(canonicalJson(run.result), "utf8");
++
++  if (goldenResult.status !== run.status) {
++    issues.push(`status golden=${goldenResult.status} actual=${run.status}`);
++  }
++  if (hexOf(goldenResult.outputSha256) !== hexOf(run.result.outputSha256)) {
++    issues.push(`outputSha256 golden=${hexOf(goldenResult.outputSha256)} actual=${hexOf(run.result.outputSha256)}`);
++  }
++  if (hexOf(goldenResult.effectsSha256) !== hexOf(run.result.effectsSha256)) {
++    issues.push(`effectsSha256 golden=${hexOf(goldenResult.effectsSha256)} actual=${hexOf(run.result.effectsSha256)}`);
++  }
++  if (goldenResultBytes.toString("utf8") !== actualResultBytes.toString("utf8")) {
++    issues.push("result.json differs");
++  }
++  if (run.status === "returned") {
++    const goldenOutputPath = join(caseDir, "output.txt");
++    if (!existsSync(goldenOutputPath)) {
++      issues.push("golden output.txt missing");
++    } else {
++      const goldenBytes = readFileSync(goldenOutputPath);
++      const actualBytes = run.outputBytes;
++      const same =
++        goldenBytes.length === actualBytes.length &&
++        (sha256Hex(goldenBytes) === sha256Hex(actualBytes));
++      if (!same) {
++        issues.push(
++          `output bytes differ (golden ${goldenBytes.length}B ${sha256Hex(goldenBytes)} vs actual ${actualBytes.length}B ${sha256Hex(actualBytes)})`,
++        );
++      }
++    }
++  } else {
++    const goldenThrownPath = join(caseDir, "thrown.json");
++    const actualThrownBytes = Buffer.from(canonicalJson(run.thrown), "utf8");
++    if (!existsSync(goldenThrownPath)) {
++      issues.push("golden thrown.json missing");
++    } else if (readFileSync(goldenThrownPath).toString("utf8") !== actualThrownBytes.toString("utf8")) {
++      issues.push("thrown.json differs");
++    }
++    if (existsSync(join(caseDir, "output.txt"))) issues.push("golden has output.txt for thrown case");
++  }
++  const goldenEffectsBytes = readFileSync(join(caseDir, "effects.json"));
++  if (!goldenEffectsBytes.equals(run.effectsBytes)) {
++    issues.push("effects.json differs");
++  }
++  const outputSha = run.status === "returned"
++    ? run.result.outputSha256
++    : sha256Hex(Buffer.from(canonicalJson(run.thrown), "utf8"));
++  return { issues, outputSha };
++}
++
++function verifyPromptSurface(goldenDir, actualSurface) {
++  const path = join(goldenDir, "prompt-surface.json");
++  if (!existsSync(path)) return { issues: [], skipped: true };
++  const goldenText = readFileSync(path, "utf8");
++  const actualText = canonicalJson(actualSurface);
++  if (goldenText !== actualText) return { issues: ["prompt-surface.json differs"], skipped: false };
++  return { issues: [], skipped: false };
++}
++
++async function captureSurfaceForImpl({ implResolver }) {
++  const { readFileSync } = await import("node:fs");
++  const { tmpdir } = await import("node:os");
++  const { pinStatTimes, clearStatTimes } = await import("./lib/fs-shim-install.mjs");
++  const { ensureDir, removeDir, writeBytes } = await import("./lib/util.mjs");
++  const { FIXED_STAT_MS } = await import("./lib/runner.mjs");
++  const fixturePath = resolve(args.fixture ?? join(snapshotDir, "fixture", "base.db"));
++  const tempDir = join(tmpdir(), `reloom-snap-verify-surface-${process.pid}`);
++  const dbPath = join(tempDir, "loom.db");
++  const previousDshHome = process.env.DSH_HOME;
++  removeDir(tempDir);
++  ensureDir(tempDir);
++  pinStatTimes(tempDir, FIXED_STAT_MS);
++  process.env.DSH_HOME = join(tempDir, "dsh-home");
++  ensureDir(process.env.DSH_HOME);
++  writeBytes(dbPath, readFileSync(fixturePath));
++  let adapter;
++  try {
++    const llm = createStubLlm([]);
++    const config = { timezone: FIXED_TIMEZONE, locale: FIXED_LOCALE, path: dbPath };
++    adapter = await implResolver({ dbPath, config, llm });
++    if (typeof adapter.agentOf !== "function" || adapter.shared === undefined) {
++      return null;
++    }
++    for (const sessionId of ["s-master", "s-lin", "s-new"]) adapter.agentOf(sessionId);
++    const blocks = [];
++    for (const [name, spec] of adapter.shared.sections) {
++      if (!name.startsWith("memory-loom:")) continue;
++      blocks.push({
++        name,
++        kind: "section",
++        order: typeof spec.order === "number" ? spec.order : null,
++        required: typeof spec.required === "boolean" ? spec.required : null,
++        interpolate: spec.interpolate ?? null,
++      });
++    }
++    for (const [name, spec] of adapter.shared.contexts) {
++      if (!name.startsWith("memory-loom:")) continue;
++      blocks.push({
++        name,
++        kind: "context",
++        order: typeof spec.order === "number" ? spec.order : null,
++        required: typeof spec.required === "boolean" ? spec.required : null,
++        interpolate: spec.interpolate ?? null,
++      });
++    }
++    blocks.sort((a, b) => {
++      const ao = a.order ?? Number.POSITIVE_INFINITY;
++      const bo = b.order ?? Number.POSITIVE_INFINITY;
++      if (ao !== bo) return ao - bo;
++      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
++    });
++    blocks.forEach((block, index) => {
++      block.concatIndex = index;
++    });
++    return {
++      schemaVersion: 1,
++      note:
++        "Prompt-block registration metadata captured from the legacy plugin. " +
++        "concatOrder sorts blocks by declared `order` ascending, ties by name; " +
++        "the host concatenates blocks in this relative order (sections/contexts merged).",
++      blocks,
++      concatOrder: blocks.map((block) => block.name),
++    };
++  } finally {
++    if (adapter !== undefined) {
++      try {
++        adapter.dispose();
++      } catch {
++        // best effort
++      }
++    }
++    clearStatTimes();
++    if (previousDshHome === undefined) delete process.env.DSH_HOME;
++    else process.env.DSH_HOME = previousDshHome;
++    removeDir(tempDir);
++  }
++}
++
++async function main() {
++  if (args.impl === undefined) throw new EnvError("--impl <legacy lib/index.js | adapter module> is required");
++  const implPath = resolve(args.impl);
++  const goldenDir = resolve(args.golden ?? join(snapshotDir, "golden"));
++  const allowlistPath = resolve(args.allowlist ?? join(snapshotDir, "allowlist.json"));
++  const fixturePath = resolve(args.fixture ?? join(snapshotDir, "fixture", "base.db"));
++  const casesPath = resolve(args.cases ?? join(snapshotDir, "cases", "cases.json"));
++
++  for (const [label, path] of [["impl", implPath], ["golden", goldenDir], ["fixture", fixturePath], ["cases", casesPath]]) {
++    if (!existsSync(path)) throw new EnvError(`${label} not found: ${path}`);
++  }
++  if (!existsSync(join(goldenDir, "manifest.json"))) throw new EnvError("golden manifest.json missing");
++
++  const manifestBytes = readFileSync(join(goldenDir, "manifest.json"));
++  const manifest = JSON.parse(manifestBytes.toString("utf8"));
++  const allow = loadAllowlist(allowlistPath);
++  const casesJson = loadJson(casesPath);
++  const caseById = new Map(casesJson.cases.map((item) => [item.id, item]));
++  const goldenIds = manifest.cases.map((item) => item.id);
++
++  if (caseById.size !== goldenIds.length || goldenIds.some((id) => !caseById.has(id))) {
++    throw new EnvError("cases.json and golden manifest case ids differ; re-record the candidate golden");
++  }
++
++  const fixtureShaStart = sha256File(fixturePath);
++  if (manifest.fixtureSha256 !== fixtureShaStart) {
++    throw new EnvError(
++      `fixture sha256 ${fixtureShaStart} does not match golden manifest ${manifest.fixtureSha256}`,
++    );
++  }
++  const { userVersion, baselineDump } = inspectFixtureCopy(fixturePath);
++  if (manifest.fixtureUserVersion !== userVersion) {
++    throw new EnvError("fixture user_version differs from golden manifest");
++  }
++  // Note: allowlist.json may legitimately change after recording (G-03 sign-off
++  // or later decisions); manifest.allowlistSha256 records the version used at
++  // recording time and is informational, not an equality gate.
++
++  process.env.TZ = FIXED_TIMEZONE;
++  installFixedClock();
++
++  const isLegacy = !implPath.endsWith(".mjs");
++  let mod;
++  let implResolver;
++  if (isLegacy) {
++    registerFsShim(implPath);
++    mod = await loadLegacyModule(implPath);
++    if (sha256File(implPath) !== manifest.legacyLibSha256) {
++      throw new EnvError(
++        `legacy bundle sha256 ${sha256File(implPath)} does not match golden manifest ${manifest.legacyLibSha256}`,
++      );
++    }
++    implResolver = ({ dbPath, config, llm }) => createLegacyAdapter({ mod, dbPath, config, llm });
++  } else {
++    const implModule = await import(pathToFileURL(implPath).href);
++    if (typeof implModule.createSnapshotAdapter !== "function") {
++      throw new EnvError("module --impl must export createSnapshotAdapter({ dbPath, config, llm })");
++    }
++    implResolver = createNextFactoryAdapter(implModule);
++  }
++
++  const selected = args.only === undefined ? [...goldenIds] : [...new Set(args.only)].sort();
++  for (const id of selected) {
++    if (!goldenIds.includes(id)) throw new EnvError(`--only includes unknown case id: ${id}`);
++  }
++  const partial = args.only !== undefined;
++
++  const results = [];
++  const actualSequences = {};
++  for (const id of [...selected].sort()) {
++    const caseDef = caseById.get(id);
++    const goldenEntry = manifest.cases.find((item) => item.id === id);
++    let run;
++    try {
++      run = await runOneCase({
++        caseDef,
++        fixturePath,
++        fixtureSha256: fixtureShaStart,
++        baselineDump,
++        createAdapter: implResolver,
++      });
++    } catch (error) {
++      if (error?.code === "SNAPSHOT_NO_TOOL" || error?.code === "SNAPSHOT_NO_BLOCK") {
++        results.push({ id, outcome: "fail", detail: `implementation surface incomplete: ${error.message}` });
++        continue;
++      }
++      throw new EnvError(`case ${id} runner failure: ${error?.stack ?? error}`);
++    }
++    if (caseDef.tool === "memory_search" && run.status === "returned") {
++      actualSequences[id] = parseSearchSequence(run.outputBytes.toString("utf8"));
++    }
++    const { issues, outputSha } = compareCase(goldenDir, run);
++    if (issues.length === 0) {
++      results.push({ id, outcome: "pass", detail: "" });
++      continue;
++    }
++    const entry = allow.entries.get(id);
++    if (entry === undefined) {
++      results.push({ id, outcome: "fail", detail: issues.join("; ") });
++      continue;
++    }
++    if (!isSigned(entry)) {
++      results.push({
++        id,
++        outcome: "fail",
++        detail: `${issues.join("; ")} | allowlist entry pending sign-off (${entry.decisionRef}); unsigned entries never allow`,
++      });
++      continue;
++    }
++    if (entry.oldSha256 !== goldenEntry.outputSha256 && entry.oldSha256 !== outputSha) {
++      results.push({ id, outcome: "fail", detail: "allowlist oldSha256 does not match golden output" });
++      continue;
++    }
++    if (typeof entry.newExpectedSha256 !== "string" || entry.newExpectedSha256.length === 0) {
++      results.push({
++        id,
++        outcome: partial ? "allowed-pending" : "fail",
++        detail: partial
++          ? `${issues.join("; ")} | allowlist allowed-pending (${entry.decisionRef}, newExpectedSha256 not signed yet)`
++          : `${issues.join("; ")} | allowlist allowed-pending but full run requires newExpectedSha256 (${entry.decisionRef})`,
++      });
++      continue;
++    }
++    if (entry.newExpectedSha256 === outputSha) {
++      results.push({ id, outcome: "allowed", detail: `decision ${entry.decisionRef}` });
++    } else {
++      results.push({
++        id,
++        outcome: "fail",
++        detail: `${issues.join("; ")} | allowlist newExpectedSha256 mismatch (expected ${entry.newExpectedSha256}, got ${outputSha})`,
++      });
++    }
++  }
++
++  const fixtureShaEnd = sha256File(fixturePath);
++  if (fixtureShaEnd !== fixtureShaStart) {
++    throw new EnvError(`fixture changed during verification: ${fixtureShaStart} -> ${fixtureShaEnd}`);
++  }
++
++  let surfaceIssues = [];
++  let surfaceChecked = false;
++  if (!partial && isLegacy) {
++    const actualSurface = await captureSurfaceForImpl({ implResolver });
++    if (actualSurface !== null) {
++      const surface = verifyPromptSurface(goldenDir, actualSurface);
++      surfaceIssues = surface.issues;
++      surfaceChecked = !surface.skipped;
++    }
++  }
++
++  let sequenceIssues = [];
++  let sequenceChecked = 0;
++  const goldenSequencesPath = join(goldenDir, "search-sequences.json");
++  if (!partial && existsSync(goldenSequencesPath)) {
++    const goldenSequences = JSON.parse(readFileSync(goldenSequencesPath, "utf8"));
++    for (const id of selected) {
++      if (caseById.get(id).tool !== "memory_search") continue;
++      if (!(id in goldenSequences)) continue;
++      const expected = canonicalJson(goldenSequences[id] ?? null);
++      const actual = canonicalJson(actualSequences[id] ?? null);
++      if (expected !== actual) sequenceIssues.push(`${id}: structured sequence differs`);
++      else sequenceChecked += 1;
++    }
++  }
++
++  const counts = { pass: 0, fail: 0, allowed: 0, "allowed-pending": 0 };
++  for (const result of results) counts[result.outcome] += 1;
++  if (surfaceIssues.length > 0) counts.fail += 1;
++  if (sequenceIssues.length > 0) counts.fail += 1;
++
++  const lines = [];
++  lines.push(`${partial ? "partial verify" : "full verify"} | impl=${implPath}`);
++  lines.push(
++    `golden=${goldenDir} | node=${process.versions.node} | fixture=${fixtureShaStart} | allowlist=${allow.sha ?? "absent"}`,
++  );
++  for (const result of results) {
++    lines.push(`${result.outcome === "pass" ? "PASS" : result.outcome.toUpperCase().padEnd(15)} ${result.id}${result.detail ? ` — ${result.detail}` : ""}`);
++  }
++  if (partial) {
++    const pending = goldenIds.filter((id) => !selected.includes(id));
++    lines.push(`pending (not selected by --only): ${pending.length}${pending.length > 0 ? ` [${pending.join(", ")}]` : ""}`);
++  }
++  if (surfaceIssues.length > 0) lines.push(`FAIL prompt-surface.json — ${surfaceIssues.join("; ")}`);
++  else if (surfaceChecked) lines.push("PASS prompt-surface.json (block kind/order/required + concat order)");
++  if (sequenceIssues.length > 0) lines.push(`FAIL search-sequences.json — ${sequenceIssues.join("; ")}`);
++  else if (sequenceChecked > 0) lines.push(`PASS search-sequences.json (${sequenceChecked} cases)`);
++  lines.push(
++    `summary: pass=${counts.pass} allowed=${counts.allowed} allowed-pending=${counts["allowed-pending"]} fail=${counts.fail}` +
++      (partial ? ` pending=${goldenIds.length - selected.length}` : ""),
++  );
++  process.stdout.write(`${lines.join("\n")}\n`);
++  process.exitCode = counts.fail > 0 ? 1 : 0;
++}
++
++main().catch((error) => {
++  if (error instanceof EnvError) {
++    process.stderr.write(`verify environment error: ${error.message}\n`);
++    process.exit(2);
++  }
++  process.stderr.write(`verify failed: ${error?.stack ?? error}\n`);
++  process.exit(2);
++});

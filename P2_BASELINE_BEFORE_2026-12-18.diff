@@ -1,0 +1,2578 @@
+diff --git a/next-src-6d11c44/src/application/ports/authorizer.ts b/next-src-6d11c44/src/application/ports/authorizer.ts
+index 428746b..ea66ddd 100644
+--- a/next-src-6d11c44/src/application/ports/authorizer.ts
++++ b/next-src-6d11c44/src/application/ports/authorizer.ts
+@@ -1,6 +1,6 @@
+-import type { AccessScope } from "../../domain/access.js";
++import { isTrustedScope, issueAccessScope, mayRead, type AccessScope } from "../../domain/access.js";
+ import { Unauthorized } from "../../domain/errors.js";
+-import type { IdentityId } from "../../domain/ids.js";
++import { toIdentityId, toSessionId, type IdentityId, type SessionId } from "../../domain/ids.js";
+ 
+ /**
+  * 授权端口 —— 唯一可信的 scope 来源。
+@@ -9,12 +9,24 @@ import type { IdentityId } from "../../domain/ids.js";
+  * `HostAuthContext`（宿主已经认证过的最小事实），出参是 `AccessScope`。
+  * 谁把宿主上下文填成这个形状，谁就是可信边界，且**只能是 Host Adapter**。
+  *
+- * 防伪造三件事（与 B1 preflight 的结论一致，本批只落地形状，不落地全部机制）：
+- *   1. `AccessScope` 不是调用方随手能造的业务对象——它的唯一生产者是这个 port。
+- *   2. Host Adapter 的实现必须从宿主上下文取主体，**不得**读工具参数里的
+- *      `identityId`（旧版 `args.identityId` 只配用来和 `actor.id` 比较）。
+- *   3. 主体为空或宿主未提供时抛 `Unauthorized`，不得回落到 master。
+- *      旧版 `identityOf` 对未注册 session 回落 master，等于"默认给最高权限"。
++ * ## 威胁模型与信任边界（P0-A1 定向修订明确）
++ *
++ *   - 可信主体来源：**Host Adapter** 从宿主已认证上下文取得 subject/sessionId/
++ *     isMaster，再构造 `HostAuthContext`。
++ *   - **工具参数不得成为授权主体来源**：`args.identityId`、`args.isMaster`
++ *     等任何调用方输入都不在 `HostAuthContext` 类型里；`contextAuthorizer`
++ *     只读 `HostAuthContext` 的四个字段，不读其它字段。
++ *   - 同进程代码若直接 import `domain/access.js#issueAccessScope` 仍能签发；
++ *     这是已知边界，不靠本文件"防住"，靠 Host Adapter 是唯一接线点。
++ *   - 本批**未接入真实宿主认证**：`createLoomNext` 默认仍是 `refusingAuthorizer`。
++ *
++ * ## API 分层
++ *   - 公开 API（`src/index.ts` 导出）：`Authorizer` / `HostAuthContext` 类型、
++ *     `refusingAuthorizer`（默认拒绝实现）。
++ *   - 内部模块 API：`contextAuthorizer` —— 供 Host Adapter 接入时使用，不从
++ *     `src/index.ts` 导出。
++ *   - 测试专用 API：`staticAuthorizer` —— 仅测试使用，不得进入生产默认装配
++ *     （`composition/container.ts` 未导入它；装配默认只接 `refusingAuthorizer`）。
+  */
+ export interface HostAuthContext {
+ 	/** 宿主认证后的主体标识。空字符串意味着"没有可信主体"。 */
+@@ -45,10 +57,72 @@ export function refusingAuthorizer(reason: string): Authorizer {
+ 	return { resolve: deny, canRead: deny };
+ }
+ 
+-/** 仅用于测试与显式装配：把已知主体包成 scope。生产装配不得使用。 */
++/**
++ * 按宿主已认证上下文签发 scope（**内部模块 API**，供 Host Adapter 接入用；
++ * 不从 `src/index.ts` 导出，且本批未接线）。
++ *
++ *   - `subject` 为空/空白 → `Unauthorized`（宿主没有提供可信主体时不得回落
++ *     master 或任何默认身份）；
++ *   - `sessionId` 只接受 null 或非空字符串，其它一律拒绝；
++ *   - `isMaster` 只认 `HostAuthContext` 上显式为 `true` 的布尔值；调用方工具参数
++ *     里的任何字段都不在入参类型里，也不会被读取；
++ *   - 结果 scope 被冻结并登记，之后不可改。
++ *
++ * 站点说明：`HostAuthContext` 的可信性来自调用它的 Host Adapter，本函数只做
++ * 形状校验与签发，不做"这个 subject 是否真的由宿主认证过"的判断——那需要在
++ * 宿主适配层接线时提供（本批未接入）。**工具参数不得成为这里的入参来源。**
++ */
++export function contextAuthorizer(): Authorizer {
++	return {
++		resolve(context: HostAuthContext): AccessScope {
++			const subject = typeof context.subject === "string" ? context.subject.trim() : "";
++			if (subject.length === 0) {
++				throw new Unauthorized("宿主未提供可信主体", {
++					source: typeof context.source === "string" ? context.source : "unknown"
++				});
++			}
++			let sessionId: SessionId | null = null;
++			if (context.sessionId !== null) {
++				if (typeof context.sessionId !== "string" || context.sessionId.trim().length === 0) {
++					throw new Unauthorized("宿主提供的会话标识非法");
++				}
++				sessionId = toSessionId(context.sessionId);
++			}
++			const source =
++				typeof context.source === "string" && context.source.trim().length > 0 ? context.source : "host";
++			return issueAccessScope({
++				identityId: toIdentityId(subject),
++				sessionId,
++				isMaster: context.isMaster === true,
++				source
++			});
++		},
++		canRead(scope: AccessScope, owner: IdentityId): boolean {
++			return mayRead(scope, owner);
++		}
++	};
++}
++
++/**
++ * **测试专用 API**：把已知的已成可信 scope 固定成一个 Authorizer。
++ *
++ * 它**不**原样返回入参对象，而是用入参字段重新签发一个（冻结 + 登记）；
++ * 且入参本身必须先经 `isTrustedScope` 校验——不能拿伪造字面量来"洗白"成
++ * 可信 scope。生产装配不得使用（`composition/container.ts` 未导入它，默认只接
++ * `refusingAuthorizer`）；也不从 `src/index.ts` 导出。
++ */
+ export function staticAuthorizer(scope: AccessScope): Authorizer {
++	if (!isTrustedScope(scope)) {
++		throw new Unauthorized("staticAuthorizer 只接受已签发的可信 scope");
++	}
++	const fixed = issueAccessScope({
++		identityId: scope.identityId,
++		sessionId: scope.sessionId,
++		isMaster: scope.isMaster,
++		source: scope.source
++	});
+ 	return {
+-		resolve: () => scope,
+-		canRead: (current, owner) => current.isMaster || current.identityId === owner
++		resolve: () => fixed,
++		canRead: (current, owner) => mayRead(current, owner)
+ 	};
+ }
+diff --git a/next-src-6d11c44/src/application/ports/keyword-index.ts b/next-src-6d11c44/src/application/ports/keyword-index.ts
+index 8220cd4..1c99e88 100644
+--- a/next-src-6d11c44/src/application/ports/keyword-index.ts
++++ b/next-src-6d11c44/src/application/ports/keyword-index.ts
+@@ -1,6 +1,6 @@
+ import type { AccessScope } from "../../domain/access.js";
+ import type { IdentityId } from "../../domain/ids.js";
+-import type { LayerRef } from "../../domain/memory.js";
++import type { LayerRef } from "../../domain/types.js";
+ 
+ /**
+  * 关键词索引（二元词 / FTS5）。
+diff --git a/next-src-6d11c44/src/application/ports/logger.ts b/next-src-6d11c44/src/application/ports/logger.ts
+index 5763e3f..7cb55d6 100644
+--- a/next-src-6d11c44/src/application/ports/logger.ts
++++ b/next-src-6d11c44/src/application/ports/logger.ts
+@@ -4,6 +4,10 @@
+  * 约束（§11.7）：诊断信息不得泄露原文、他人身份标识或密钥。
+  * 因此方法的第一个参数是**事件名**（`"queue.task.failed"`），第二参数是可枚举
+  * 的字段对象；两者都不接受自由文本拼接。
++ *
++ * 脱敏规则（E-03 / E-04）也定义在这里，供 `ConsoleLogger`、宿主 logger 适配
++ * （`host/dsh/logger-adapter.ts`）与队列失败回调共用同一份实现，避免各写一套
++ * 并行规则。
+  */
+ export type LogLevel = "debug" | "info" | "warn" | "error";
+ 
+@@ -23,3 +27,126 @@ export const silentLogger: Logger = {
+ 	warn: () => {},
+ 	error: () => {}
+ };
++
++/**
++ * 日志脱敏敏感键（大小写不敏感）。
++ *
++ * **不导出**：`ReadonlySet` 只是编译期约束，运行时外部仍可调用 `.add/.delete`
++ * 改写共享集合；保持模块内部 `Set`，外部只能通过 `redactLogFields` 的行为间接依赖。
++ *
++ * 键名命中时：字符串值替换为 `[redacted:length]`，非字符串值替换为 `[redacted]`。
++ * `message` / `stack` 在列，异常原文不得通过普通字段直接输出。
++ */
++const SENSITIVE_LOG_KEYS: ReadonlySet<string> = new Set([
++	"text",
++	"body",
++	"query",
++	"prompt",
++	"content",
++	"secret",
++	"token",
++	"key",
++	"message",
++	"stack"
++]);
++
++const CIRCULAR = "[circular]";
++const UNSERIALIZABLE = "[unserializable]";
++const REDACTED = "[redacted]";
++/** 安全错误标签：字母数字开头，只允许 `_ . : -`，最长 64 字符。 */
++const SAFE_ERROR_TOKEN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
++
++function redactedString(value: string): string {
++	return `[redacted:${value.length}]`;
++}
++
++function isSensitiveKey(key: string): boolean {
++	return SENSITIVE_LOG_KEYS.has(key.toLowerCase());
++}
++
++function redactSensitive(value: unknown): unknown {
++	if (typeof value === "string") return redactedString(value);
++	return REDACTED;
++}
++
++/** 读取异常字段；恶意 getter 抛错时按缺失处理，避免把日志路径变成故障源。 */
++function errorField(error: Error, key: "name" | "code"): unknown {
++	try {
++		if (key === "name") return error.name;
++		return "code" in error ? error.code : undefined;
++	} catch {
++		return undefined;
++	}
++}
++
++function safeErrorName(value: unknown, fallback: string): string {
++	return typeof value === "string" && SAFE_ERROR_TOKEN.test(value) ? value : fallback;
++}
++
++function safeErrorCode(value: unknown): string | undefined {
++	return typeof value === "string" && SAFE_ERROR_TOKEN.test(value) ? value : undefined;
++}
++
++function redactError(error: Error, seen: WeakSet<object>): Record<string, unknown> {
++	const out: Record<string, unknown> = {
++		name: safeErrorName(errorField(error, "name"), "Error"),
++		message: typeof error.message === "string" ? redactedString(error.message) : REDACTED
++	};
++	const code = safeErrorCode(errorField(error, "code"));
++	if (code !== undefined) out.code = code;
++	if ("cause" in error && error.cause !== undefined) {
++		out.cause = redactValue(error.cause, seen);
++	}
++	return out;
++}
++
++function redactValue(value: unknown, seen: WeakSet<object>): unknown {
++	if (value === null || value === undefined) return value;
++	if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
++	if (typeof value === "bigint") return value.toString();
++	if (typeof value !== "object") return UNSERIALIZABLE;
++
++	if (seen.has(value)) return CIRCULAR;
++	seen.add(value);
++
++	if (value instanceof Error) return redactError(value, seen);
++	if (Array.isArray(value)) return value.map((item) => redactValue(item, seen));
++
++	const out: Record<string, unknown> = {};
++	for (const [key, inner] of Object.entries(value)) {
++		if (key === "__proto__") continue;
++		out[key] = isSensitiveKey(key) ? redactSensitive(inner) : redactValue(inner, seen);
++	}
++	return out;
++}
++
++/**
++ * 按统一规则复制一份可安全写日志的 fields（不修改入参对象）。
++ * 覆盖顶层与嵌套敏感键、数组、Error 对象与循环引用。
++ */
++export function redactLogFields(fields: LogFields | undefined): LogFields | undefined {
++	if (fields === undefined) return undefined;
++	const seen = new WeakSet<object>();
++	const out: Record<string, unknown> = {};
++	for (const [key, value] of Object.entries(fields)) {
++		if (key === "__proto__") continue;
++		out[key] = isSensitiveKey(key) ? redactSensitive(value) : redactValue(value, seen);
++	}
++	return out;
++}
++
++/**
++ * 把异常收敛成只含安全分类的日志字段（不含 message / stack / 异常对象本身）。
++ * 用于队列失败回调这类"必须记录失败，但不得输出原始异常"的位置。
++ */
++export function summarizeError(error: unknown): LogFields {
++	if (error instanceof Error) {
++		const out: Record<string, unknown> = {
++			errorName: safeErrorName(errorField(error, "name"), "Error")
++		};
++		const code = safeErrorCode(errorField(error, "code"));
++		if (code !== undefined) out.errorCode = code;
++		return out;
++	}
++	return { errorName: typeof error };
++}
+diff --git a/next-src-6d11c44/src/application/ports/memory-repository.ts b/next-src-6d11c44/src/application/ports/memory-repository.ts
+index 2311687..dab9ba8 100644
+--- a/next-src-6d11c44/src/application/ports/memory-repository.ts
++++ b/next-src-6d11c44/src/application/ports/memory-repository.ts
+@@ -1,6 +1,7 @@
+-import type { MemoryLayer, RawTurn } from "../../domain/memory.js";
++import type { MemoryLayer, RawTurn } from "../../domain/types.js";
+ import type { AccessScope } from "../../domain/access.js";
+ import type { IdentityId, SessionId } from "../../domain/ids.js";
++import { Unauthorized } from "../../domain/errors.js";
+ 
+ /**
+  * 权威记忆仓储。**这是唯一的 SQL 出口的抽象**（实现层才可以碰 `node:sqlite`）。
+@@ -10,8 +11,14 @@ import type { IdentityId, SessionId } from "../../domain/ids.js";
+  * 返回空。旧版的 `l0TextRange` 完全没有身份过滤，`l0ByIds` 也没有——那类函数
+  * 一旦被新代码复用，越权就是默认行为。
+  *
+- * 本批只定义契约，不实现（SQLite 实现在下一批）。未实现的方法由
+- * `UnimplementedMemoryRepository` 统一抛 `NotImplementedYet`。
++ * 本批只定义契约；只读实现位于存储适配层（P1，只读打开 v1–v12），
++ * 写入路径仍由占位实现抛 `NotImplementedYet`。
++ *
++ * 读取语义（P1 明确，实现与测试都按这份口径）：
++ *   - scope 必须可信；scope 带 sessionId 时必须等于入参 sessionId；
++ *   - 会话真实归属取自 `sessions.identity_id`，并以 `mayRead` 判定（master 可跨身份）；
++ *   - 缺会话与无权读取统一抛 `Unauthorized`（不泄露会话是否存在）；
++ *   - 查询同时带 `session_id` 与归属 `identity_id` 双约束（混合会话里的外身份行不返回）。
+  */
+ export interface AppendResult {
+ 	readonly storedAt: number;
+@@ -23,25 +30,79 @@ export interface RepositoryHealth {
+ }
+ 
+ export interface MemoryRepository {
+-	/** 追加一条 L0 原话。写权限在调用方已校验，仓储只做形状与主键检查。 */
++	/**
++	 * 追加一条 L0 原话。写权限在调用方已校验，仓储只做形状与主键检查。
++	 *
++	 * 注意：当前契约**没有** expected owner / 事务参数，无法与 `SessionOwnership`
++	 * 的检查组成原子操作（见上方 `SessionOwnership` 的原子性说明）。也没有幂等键：
++	 * 重复调用会重复追加。两者都是生产接入前置条件，不是已解决项。
++	 */
+ 	appendTurn(turn: RawTurn): Promise<AppendResult>;
+ 
+-	/** 取某会话最近的原话（按 seq 倒序取 limit 条后正序返回）。 */
++	/** 取某会话最近的原话：按 seq（`l0.id`）倒序取 `limit` 条后，翻回正序返回。 */
+ 	recentTurns(scope: AccessScope, sessionId: SessionId, limit: number): Promise<readonly RawTurn[]>;
+ 
+-	/** 按区间取原话。**区间完整性由实现保证**：缺行/端点缺失必须抛错，不得返回短数组。 */
++	/**
++	 * 按区间取原话（闭区间，按 seq 正序）。
++	 *
++	 * **区间完整性由实现保证**：区间内每个 id 都必须存在且属于目标会话与归属身份；
++	 * 缺行、越界或混入其他会话/身份的行一律抛 `DataCorruption`，不得返回短数组，
++	 * 也不得在错误细节中暴露他人行。
++	 */
+ 	turnsBetween(scope: AccessScope, sessionId: SessionId, fromSeq: number, toSeq: number): Promise<readonly RawTurn[]>;
+ 
+-	/** 计数（诊断与预算用）。 */
++	/** 计数（诊断与预算用）：目标会话内、归属身份的原话行数。 */
+ 	countTurns(scope: AccessScope, sessionId: SessionId): Promise<number>;
+ 
+-	/** 某身份下某层的行数。派生层用这个判断"索引是否落后"。 */
++	/**
++	 * scope 所属身份在某层的行数（`WHERE identity_id = scope.identityId`）。
++	 *
++	 * 表层映射：`l0→l0`、`fact→facts`、`event→events`、`archive→arc_event`、
++	 * `doc→loom_docs`。旧版本不存在的表返回 0；派生层（`vector` / `keyword`）
++	 * 不归仓储计数，抛 `NotImplementedYet`（避免返回 0 被误读为"索引不落后"）。
++	 */
+ 	countLayer(scope: AccessScope, layer: MemoryLayer): Promise<number>;
+ 
+ 	health(): Promise<RepositoryHealth>;
+ }
+ 
+-/** 会话归属查询：从会话反查身份，是 Host Adapter 校对 scope 的唯一依据。 */
++/**
++ * 会话归属查询：从会话反查身份，是 Host Adapter 校对 scope 的唯一依据。
++ *
++ * 写入路径必须调用 `ownerOf` 确认目标会话真实归属，而不是只看 scope 自己
++ * 声称的 sessionId。`null` 表示会话不存在；抛错表示查询不可用——**两者都必须
++ * 被调用方当作拒绝**（fail closed），不得读成"默认允许"。
++ *
++ * ## 归属可变性与原子性（P0-A1 定向修订记录）
++ *
++ * 旧版会话归属**可变**：`sessions.identity_id` 会被重绑
++ * （`src/engine/store.ts:621-628`：`CREATE OR REBIND`，`UPDATE sessions SET
++ * identity_id = ?`；`src/engine/roles.ts:135` 合并身份时也改绑）。
++ * 因此 `ownerOf()` 与 `appendTurn()` 是两次独立调用，**检查与写入之间存在
++ * 时间窗（TOCTOU）**；本批 `MemoryRepository.appendTurn(turn)` 既不接收
++ * expected owner，也没有事务/条件写接口，**无法保证两者原子**。
++ *
++ * 这是**已知缺口**，不是已经解决的问题。生产接入前置条件（二选一）：
++ *   1. 仓储提供同一事务内的"按预期 owner 条件追加"（例如
++ *      `appendTurnIfOwned(turn, expectedOwner)` 在单事务里校验并写入）；
++ *   2. 或明确会话归属不可变，并以约束/守卫强制（改绑时使旧归属写入失败）。
++ * 在满足其一之前，`recordTurn` 只能做到"查一次再写"，不能声称消除竞态。
++ */
+ export interface SessionOwnership {
+ 	ownerOf(sessionId: SessionId): Promise<IdentityId | null>;
+ }
++
++/**
++ * 默认装配用的"未接入"实现：真实归属数据源尚未实现，每次查询都抛
++ * `Unauthorized`，因此写入路径会 fail closed 而不是放行。
++ *
++ * 这不是空实现（空实现会返回 null 然后被误解为"没有这个会话"）。等真实
++ * 数据源接进来时，替换整个 `SessionOwnership` 实现，调用方不变。
++ */
++export function refusingSessionOwnership(reason: string): SessionOwnership {
++	return {
++		ownerOf: async (_sessionId: SessionId): Promise<IdentityId | null> => {
++			throw new Unauthorized("会话归属数据源不可用", { reason });
++		}
++	};
++}
+diff --git a/next-src-6d11c44/src/application/ports/ranker.ts b/next-src-6d11c44/src/application/ports/ranker.ts
+index f937425..b8b4072 100644
+--- a/next-src-6d11c44/src/application/ports/ranker.ts
++++ b/next-src-6d11c44/src/application/ports/ranker.ts
+@@ -1,4 +1,4 @@
+-import type { LayerRef } from "../../domain/memory.js";
++import type { LayerRef } from "../../domain/types.js";
+ 
+ /**
+  * 融合端口 —— **本批只定义形状，不固定算法**（任务书明确要求）。
+diff --git a/next-src-6d11c44/src/application/ports/task-queue.ts b/next-src-6d11c44/src/application/ports/task-queue.ts
+index 3df40dd..8471ab0 100644
+--- a/next-src-6d11c44/src/application/ports/task-queue.ts
++++ b/next-src-6d11c44/src/application/ports/task-queue.ts
+@@ -7,6 +7,11 @@
+  * 挂在宿主 turn 钩子上，宿主一关，任务就凭空消失，没人知道它做到一半。
+  *
+  * 所有任务都必须接受 `AbortSignal`：关停时不能"等它自己结束"。
++ *
++ * JavaScript Promise 无法强制终止一个不响应取消的任务。因此 `close()` 不做
++ * "发出 abort 就当任务已退出"的假设：它返回一份明确区分
++ * 排队被取消 / 仍在运行 / 已经结束 的报告，超时后 `settled=false`，
++ * 调用方据此 fail-closed，不得释放任务可能仍在使用的资源。
+  */
+ export interface BackgroundTask {
+ 	/** 稳定名字，进日志与统计。 */
+@@ -21,6 +26,20 @@ export interface QueueStats {
+ 	readonly failed: number;
+ }
+ 
++/** `close()` 的结果：区分排队取消、仍在运行与已结算的任务。 */
++export interface QueueCloseReport {
++	/** 是否确认所有已启动任务都已退出（没有仍在运行的任务）。false 时不得释放资源。 */
++	readonly settled: boolean;
++	/** 关闭返回时仍在运行的任务数；只有为 0 才允许释放其可能使用的资源。 */
++	readonly running: number;
++	/** 关闭时仍在排队、被取消且从未启动的任务数。 */
++	readonly cancelledQueued: number;
++	/** 已正常完成的任务总数。 */
++	readonly completed: number;
++	/** 已失败的任务总数。 */
++	readonly failed: number;
++}
++
+ export interface TaskQueue {
+ 	/** 开始消费。幂等。 */
+ 	start(): void;
+@@ -28,7 +47,13 @@ export interface TaskQueue {
+ 	submit(task: BackgroundTask): Promise<void>;
+ 	/** 等到空转或超时。返回 true 表示已空转。 */
+ 	drain(timeoutMs: number): Promise<boolean>;
+-	/** 关闭：拒绝新任务、取消在跑的、等待收尾。幂等。 */
+-	close(): Promise<void>;
++	/**
++	 * 关闭：拒绝新任务、取消排队中的、向在跑任务发 abort，并最多等待 `timeoutMs`
++	 * 确认真实退出。幂等（重复调用不会重新 abort/重复取消排队任务）。
++	 *
++	 * 返回的报告里 `settled=false` / `running>0` 表示仍有任务不响应取消：
++	 * 这不是关闭成功，调用方必须保留资源，等任务真正退出后再释放。
++	 */
++	close(timeoutMs?: number): Promise<QueueCloseReport>;
+ 	stats(): QueueStats;
+ }
+diff --git a/next-src-6d11c44/src/application/ports/vector-index.ts b/next-src-6d11c44/src/application/ports/vector-index.ts
+index 0d5d123..f970fc5 100644
+--- a/next-src-6d11c44/src/application/ports/vector-index.ts
++++ b/next-src-6d11c44/src/application/ports/vector-index.ts
+@@ -1,5 +1,5 @@
+ import type { IdentityId } from "../../domain/ids.js";
+-import type { LayerRef } from "../../domain/memory.js";
++import type { LayerRef } from "../../domain/types.js";
+ 
+ /**
+  * 向量索引端口 —— **派生数据**，整层可删除、可重建。
+diff --git a/next-src-6d11c44/src/application/runtime.ts b/next-src-6d11c44/src/application/runtime.ts
+index 4491e71..5c356d6 100644
+--- a/next-src-6d11c44/src/application/runtime.ts
++++ b/next-src-6d11c44/src/application/runtime.ts
+@@ -1,13 +1,21 @@
+ import type { LoomServices } from "./services.js";
++import type { QueueCloseReport } from "./ports/task-queue.js";
+ 
+ /**
+  * 运行时生命周期。
+  *
+  * 状态机只有三态，**转移单向**：created → running → stopped。
+  *    - `start()` 只启动后台队列（本批没有其它常驻资源）。
+- *    - `stop()` 先等队列收尾（可超时），再关闭；**幂等**，重复调用返回同一结果。
++ *    - `stop()` 先等队列自然收尾（可超时），再关闭；**幂等**。
+  *    - `dispose()` 是 `stop()` 的别名，给宿主 `ctx.effect` 的 disposer 用。
+  *
++ * 关闭诚实性（P0-C）：
++ *   - `drained` 只表示"在 abort 之前等到了自然空转"；超时则为 false。
++ *   - `settled` 表示关闭队列后已确认所有任务真正退出。只有它为 true，调用方
++ *     才允许释放任务可能仍在使用的资源（例如 SQLite 连接）。
++ *   - 任务不响应 abort 时，`close()` 超时返回 `settled=false` / `runningTasks>0`；
++ *     此时 stop 报告不是成功，容器装配层必须保留资源，等任务真正退出后重试。
++ *
+  * 为什么 stop 不抛错：宿主关停时，抛出的错误无处可去，只会掩盖真正的原因。
+  * 因此把错误收集进 `StopReport` 由调用方上报，日志里逐条写清楚。这与旧版
+  * `runTeardown` 的取舍一致（"最早的那个错误抛出去"），但这里连"抛出去"
+@@ -16,8 +24,12 @@ import type { LoomServices } from "./services.js";
+ export type RuntimeState = "created" | "running" | "stopped";
+ 
+ export interface StopReport {
+-	/** true = 队列在超时前空转；false = 还有任务被取消。 */
++	/** true = 队列在超时前自然空转；false = 超时后仍有任务被取消/未结束。 */
+ 	readonly drained: boolean;
++	/** true = 已确认所有已启动任务都已退出，可以安全释放其使用的资源。 */
++	readonly settled: boolean;
++	/** 关闭返回时仍在运行的任务数；无法确认关闭结果时为 null。 */
++	readonly runningTasks: number | null;
+ 	/** 收尾阶段收集到的错误。为空表示干净关闭。 */
+ 	readonly errors: readonly unknown[];
+ }
+@@ -32,6 +44,9 @@ export class LoomRuntime {
+ 	readonly #options: RuntimeOptions;
+ 	#state: RuntimeState = "created";
+ 	#stopReport: StopReport | null = null;
++	#stopInFlight: Promise<StopReport> | null = null;
++	#drained: boolean | null = null;
++	readonly #stopErrors: unknown[] = [];
+ 
+ 	constructor(services: LoomServices, options: RuntimeOptions) {
+ 		this.services = services;
+@@ -53,36 +68,64 @@ export class LoomRuntime {
+ 		this.services.logger.info("runtime.started", { drainTimeoutMs: this.#options.drainTimeoutMs });
+ 	}
+ 
+-	/** 停止。幂等。 */
+-	async stop(reason = "explicit"): Promise<StopReport> {
+-		if (this.#stopReport !== null) return this.#stopReport;
+-		if (this.#state === "created") {
+-			this.#state = "stopped";
+-			this.#stopReport = { drained: true, errors: [] };
+-			return this.#stopReport;
++	/**
++	 * 停止。已确认收尾（settled=true）后幂等返回同一结果；若上次因任务未退出而
++	 * 不完整，随后再次调用会重新确认队列状态，直到任务真正退出才返回成功报告。
++	 */
++	stop(reason = "explicit"): Promise<StopReport> {
++		if (this.#stopReport !== null && this.#stopReport.settled) {
++			return Promise.resolve(this.#stopReport);
+ 		}
++		if (this.#stopInFlight !== null) return this.#stopInFlight;
++		const run = (async (): Promise<StopReport> => {
++			try {
++				return await this.#runStop(reason);
++			} finally {
++				this.#stopInFlight = null;
++			}
++		})();
++		this.#stopInFlight = run;
++		return run;
++	}
+ 
+-		const errors: unknown[] = [];
+-		let drained = false;
+-		try {
+-			drained = await this.services.queue.drain(this.#options.drainTimeoutMs);
+-		} catch (error) {
+-			errors.push(error);
++	async #runStop(reason: string): Promise<StopReport> {
++		if (this.#drained === null) {
++			try {
++				this.#drained = await this.services.queue.drain(this.#options.drainTimeoutMs);
++			} catch (error) {
++				this.#stopErrors.push(error);
++				this.#drained = false;
++			}
+ 		}
++
++		let closeReport: QueueCloseReport | null = null;
+ 		try {
+-			await this.services.queue.close();
++			closeReport = await this.services.queue.close(this.#options.drainTimeoutMs);
+ 		} catch (error) {
+-			errors.push(error);
++			this.#stopErrors.push(error);
+ 		}
+ 
++		const settled = closeReport !== null && closeReport.settled;
++		const report: StopReport = {
++			drained: this.#drained,
++			settled,
++			runningTasks: closeReport === null ? null : closeReport.running,
++			errors: [...this.#stopErrors]
++		};
+ 		this.#state = "stopped";
+-		this.#stopReport = { drained, errors };
+-		if (errors.length > 0) {
+-			this.services.logger.error("runtime.stop.failed", { reason, errorCount: errors.length });
++		this.#stopReport = report;
++
++		if (report.errors.length > 0 || !report.settled) {
++			this.services.logger.error("runtime.stop.failed", {
++				reason,
++				errorCount: report.errors.length,
++				settled: report.settled,
++				runningTasks: report.runningTasks
++			});
+ 		} else {
+-			this.services.logger.info("runtime.stopped", { reason, drained });
++			this.services.logger.info("runtime.stopped", { reason, drained: report.drained });
+ 		}
+-		return this.#stopReport;
++		return report;
+ 	}
+ 
+ 	/** 宿主 disposer 用。永不抛错。 */
+diff --git a/next-src-6d11c44/src/application/services.ts b/next-src-6d11c44/src/application/services.ts
+index accd435..0dfc778 100644
+--- a/next-src-6d11c44/src/application/services.ts
++++ b/next-src-6d11c44/src/application/services.ts
+@@ -7,7 +7,7 @@ import type { EmbeddingProvider } from "./ports/embedding-provider.js";
+ import type { KeywordIndex } from "./ports/keyword-index.js";
+ import type { LanguageModel } from "./ports/language-model.js";
+ import type { Logger } from "./ports/logger.js";
+-import type { MemoryRepository } from "./ports/memory-repository.js";
++import type { MemoryRepository, SessionOwnership } from "./ports/memory-repository.js";
+ import type { Ranker } from "./ports/ranker.js";
+ import type { TaskQueue } from "./ports/task-queue.js";
+ import type { VectorIndex } from "./ports/vector-index.js";
+@@ -24,6 +24,8 @@ export interface LoomServices {
+ 	readonly audit: AuditSink;
+ 	readonly authorizer: Authorizer;
+ 	readonly repository: MemoryRepository;
++	/** 会话归属查询。写入路径必须用它确认目标 session 的真实 owner。 */
++	readonly sessionOwnership: SessionOwnership;
+ 	readonly keywordIndex: KeywordIndex;
+ 	readonly embedding: EmbeddingProvider;
+ 	readonly vectors: VectorIndex;
+diff --git a/next-src-6d11c44/src/application/use-cases/recall.ts b/next-src-6d11c44/src/application/use-cases/recall.ts
+index 03cb39f..cb6e04d 100644
+--- a/next-src-6d11c44/src/application/use-cases/recall.ts
++++ b/next-src-6d11c44/src/application/use-cases/recall.ts
+@@ -1,6 +1,6 @@
+ import { NotImplementedYet } from "../../domain/errors.js";
+ import type { AccessScope } from "../../domain/access.js";
+-import type { Candidate, LayerRef } from "../../domain/memory.js";
++import type { Candidate, LayerRef } from "../../domain/types.js";
+ import type { SessionId } from "../../domain/ids.js";
+ 
+ /**
+diff --git a/next-src-6d11c44/src/application/use-cases/record-turn.ts b/next-src-6d11c44/src/application/use-cases/record-turn.ts
+index bb33ec9..cc49c8a 100644
+--- a/next-src-6d11c44/src/application/use-cases/record-turn.ts
++++ b/next-src-6d11c44/src/application/use-cases/record-turn.ts
+@@ -1,10 +1,10 @@
+-import { assertMayWrite } from "../../domain/access.js";
+-import { DataCorruption } from "../../domain/errors.js";
+-import type { RawTurn } from "../../domain/memory.js";
++import { isTrustedScope, type AccessScope } from "../../domain/access.js";
++import { DataCorruption, LoomError, Unauthorized, Unavailable } from "../../domain/errors.js";
++import { sameIdentity, sameSession, toIdentityId, type IdentityId } from "../../domain/ids.js";
++import type { RawTurn } from "../../domain/types.js";
+ import type { Clock } from "../ports/clock.js";
+ import type { AuditSink } from "../ports/audit.js";
+-import type { MemoryRepository } from "../ports/memory-repository.js";
+-import type { AccessScope } from "../../domain/access.js";
++import type { MemoryRepository, SessionOwnership } from "../ports/memory-repository.js";
+ 
+ /**
+  * 记录一条 L0 原话。
+@@ -13,6 +13,30 @@ import type { AccessScope } from "../../domain/access.js";
+  * 且可以被独立测试（仓储是注入的）。选它作为第一条打通链路，是因为它把
+  * "scope → 授权 → 仓储" 这条主轴走通了，后面所有用例都是它的变体。
+  *
++ * P0-A1 写入边界（顺序即防线，任何一步失败都**不会**触达仓储）：
++ *   1. `scope` 必须由可信授权流程签发（`isTrustedScope`）；字面量/展开副本一律拒绝。
++ *   2. `scope.sessionId` 必须非空，且必须等于 `turn.sessionId`。
++ *   3. `scope.identityId` 必须等于 `turn.identityId`（写永不越权，master 也不行）。
++ *   4. 形状校验（seq / turn 非负整数）。
++ *   5. 必须通过 `SessionOwnership.ownerOf(turn.sessionId)` 确认目标会话真实归属：
++ *      返回 null（不存在）、返回他人身份、查询抛错，**全部拒绝**（fail closed）。
++ *
++ * 拒绝审计：每次拒绝都写一条 `outcome: "denied"` 的审计（带内部 reason 便于排查），
++ * 但抛给调用方的 `Unauthorized` 只带 `{ sessionId }` 且文案统一——"会话不存在"
++ * 与"会话属于他人"必须看起来完全一样，避免用它探测其他身份是否存在。
++ *
++ * 审计失败行为（P0-A1 定向修订，按 `ports/audit.ts`"授权类操作审计失败即业务失败"
++ * 的既有契约处理，不吞异常、不改策略）：
++ *   - 拒绝路径：审计抛错时仍抛同一个 `Unauthorized`（同文案），不把拒绝决定
++ *     掩盖成别的错误；审计失败以 `details.auditFailed = true` 与 `cause` 暴露。
++ *   - 成功写入路径：`appendTurn` 之后审计抛错时仍抛出（fail closed），但错误
++ *     显式标出 `written: true` + `storedAt`，提醒调用方数据已落库、不可当作
++ *     未写入而盲目重试（仓储无幂等键，重试会重复追加）。
++ *
++ * 已知缺口（未解决，见 `ports/memory-repository.ts`）：`ownerOf()` 与 `appendTurn()`
++ * 不是原子操作，会话归属若在两次调用间被改绑，当前契约阻止不了——生产接入需要
++ * 仓储事务/条件写或不可变归属。本用例不声称消除了这个竞态。
++ *
+  * 刻意不做的事（留给后续批次，代码里不写"看似能做"的分支）：
+  *   - 不在这里做 turn 归并（多条 seq 归一个 turn）——那是写入侧策略，属 Application
+  *     的另一个用例，需要先定"同一 turn 的身份唯一性"。
+@@ -21,6 +45,8 @@ import type { AccessScope } from "../../domain/access.js";
+  */
+ export interface RecordTurnDeps {
+ 	readonly repository: MemoryRepository;
++	/** 会话归属数据源。写入前必须查询；未接入时由 `refusingSessionOwnership` 抛错拒绝。 */
++	readonly ownership: SessionOwnership;
+ 	readonly audit: AuditSink;
+ 	readonly clock: Clock;
+ 	readonly scope: AccessScope;
+@@ -30,8 +56,75 @@ export interface RecordTurnResult {
+ 	readonly storedAt: number;
+ }
+ 
++/** 无法信任调用方 scope 时写审计用的占位主体（不采用不可信 scope 里的 identityId）。 */
++const UNTRUSTED_ACTOR = toIdentityId("__untrusted__");
++
++function errorTag(error: unknown): string {
++	if (error instanceof LoomError) return error.code;
++	if (error instanceof Error) return error.name;
++	return "unknown";
++}
++
++/** 把原始审计异常挂到错误对象的 `cause` 上（不吞掉，也不让它覆盖主错误）。 */
++function withAuditCause<T extends Error>(error: T, cause: unknown): T {
++	Object.defineProperty(error, "cause", {
++		value: cause,
++		enumerable: false,
++		configurable: true,
++		writable: true
++	});
++	return error;
++}
++
++function auditDenied(deps: RecordTurnDeps, turn: RawTurn, actor: IdentityId, reason: string): void {
++	deps.audit.record({
++		at: deps.clock.now(),
++		actor,
++		action: "turn.record",
++		target: `${turn.sessionId}#${turn.seq}`,
++		outcome: "denied",
++		detail: { reason }
++	});
++}
++
++/**
++ * 统一拒绝：先落审计（内部带 reason），再抛同一文案、同一 details 的 `Unauthorized`。
++ * details 里刻意不含 owner / 原因分类，避免泄露"会话是否存在、属于谁"。
++ *
++ * 审计失败时：仍必须让调用方看到"授权拒绝"（同一 Unauthorized、同一文案），
++ * 不能让审计异常把拒绝决定掩盖成另一种错误；同时不吞异常，用 `auditFailed` 与
++ * `cause` 标出审计失败。内部 reason 仍只进审计，不进入对外错误。
++ */
++function denied(deps: RecordTurnDeps, turn: RawTurn, actor: IdentityId, reason: string): never {
++	try {
++		auditDenied(deps, turn, actor, reason);
++	} catch (auditError) {
++		throw withAuditCause(
++			new Unauthorized("没有写入该会话的权限", { sessionId: turn.sessionId, auditFailed: true }),
++			auditError
++		);
++	}
++	throw new Unauthorized("没有写入该会话的权限", { sessionId: turn.sessionId });
++}
++
+ export async function recordTurn(deps: RecordTurnDeps, turn: RawTurn): Promise<RecordTurnResult> {
+-	assertMayWrite(deps.scope, turn.identityId);
++	const scope = deps.scope;
++
++	if (!isTrustedScope(scope)) {
++		return denied(deps, turn, UNTRUSTED_ACTOR, "untrusted-scope");
++	}
++	const actor = scope.identityId;
++
++	if (scope.sessionId === null) {
++		return denied(deps, turn, actor, "missing-session");
++	}
++	if (!sameSession(scope.sessionId, turn.sessionId)) {
++		return denied(deps, turn, actor, "session-mismatch");
++	}
++	if (!sameIdentity(actor, turn.identityId)) {
++		return denied(deps, turn, actor, "identity-mismatch");
++	}
++
+ 	if (!Number.isInteger(turn.seq) || turn.seq < 0) {
+ 		throw new DataCorruption("seq 必须是非负整数", { seq: turn.seq, sessionId: turn.sessionId });
+ 	}
+@@ -39,14 +132,44 @@ export async function recordTurn(deps: RecordTurnDeps, turn: RawTurn): Promise<R
+ 		throw new DataCorruption("turn 必须是非负整数", { turn: turn.turn, sessionId: turn.sessionId });
+ 	}
+ 
++	let owner: IdentityId | null;
++	try {
++		owner = await deps.ownership.ownerOf(turn.sessionId);
++	} catch (error) {
++		return denied(deps, turn, actor, `ownership-query-failed:${errorTag(error)}`);
++	}
++	if (owner === null) {
++		return denied(deps, turn, actor, "session-not-found");
++	}
++	if (!sameIdentity(owner, actor)) {
++		return denied(deps, turn, actor, "session-owner-mismatch");
++	}
++
+ 	const result = await deps.repository.appendTurn(turn);
+-	deps.audit.record({
+-		at: deps.clock.now(),
+-		actor: deps.scope.identityId,
+-		action: "turn.record",
+-		target: `${turn.sessionId}#${turn.seq}`,
+-		outcome: "ok",
+-		detail: { role: turn.role, turn: turn.turn }
+-	});
++	try {
++		deps.audit.record({
++			at: deps.clock.now(),
++			actor,
++			action: "turn.record",
++			target: `${turn.sessionId}#${turn.seq}`,
++			outcome: "ok",
++			detail: { role: turn.role, turn: turn.turn }
++		});
++	} catch (auditError) {
++		/*
++		 * 写入已提交后审计失败：按既有契约仍抛出（不吞异常），但显式标出
++		 * `written: true` 与 `storedAt`，防止调用方把"已写入"误判为"未写入"
++		 * 而盲目重试（仓储无幂等键，重试会重复追加；真正的原子性需仓储事务）。
++		 */
++		throw withAuditCause(
++			new Unavailable("写入已提交，但成功审计记录失败", {
++				sessionId: turn.sessionId,
++				seq: turn.seq,
++				storedAt: result.storedAt,
++				written: true
++			}),
++			auditError
++		);
++	}
+ 	return { storedAt: result.storedAt };
+ }
+diff --git a/next-src-6d11c44/src/composition/container.ts b/next-src-6d11c44/src/composition/container.ts
+index b34faf4..c00c6bf 100644
+--- a/next-src-6d11c44/src/composition/container.ts
++++ b/next-src-6d11c44/src/composition/container.ts
+@@ -3,9 +3,11 @@ import { LoomRuntime } from "../application/runtime.js";
+ import type { LoomServices } from "../application/services.js";
+ import type { Logger } from "../application/ports/logger.js";
+ import { refusingAuthorizer } from "../application/ports/authorizer.js";
++import { refusingSessionOwnership } from "../application/ports/memory-repository.js";
+ import { InMemoryTaskQueue } from "../infrastructure/queue/in-memory-queue.js";
+ import { SystemClock } from "../infrastructure/time/system-clock.js";
+ import { ConsoleLogger } from "../infrastructure/logging/console-logger.js";
++import { summarizeError } from "../application/ports/logger.js";
+ import { InMemoryAudit } from "../infrastructure/logging/in-memory-audit.js";
+ import { UnconfiguredEmbedding } from "../infrastructure/embedding/unconfigured.js";
+ import { UnconfiguredLanguageModel } from "../infrastructure/llm/unconfigured.js";
+@@ -15,7 +17,10 @@ import {
+ 	UnimplementedRanker,
+ 	UnimplementedVectorIndex
+ } from "../infrastructure/placeholder/unimplemented.js";
+-import { openExistingDatabase, type SqliteConnection } from "../infrastructure/sqlite/connection.js";
++import { openExistingDatabase, type SqliteConnection } from "../infrastructure/storage/connection.js";
++import { READABLE_SCHEMA_VERSIONS } from "../infrastructure/storage/schema.js";
++import { SqliteMemoryRepository } from "../infrastructure/storage/sqlite-memory-repository.js";
++import { SqliteSessionOwnership } from "../infrastructure/storage/sqlite-session-ownership.js";
+ import { DataCorruption } from "../domain/errors.js";
+ 
+ /**
+@@ -33,6 +38,7 @@ export interface AdapterOverrides {
+ 	readonly audit?: LoomServices["audit"];
+ 	readonly authorizer?: LoomServices["authorizer"];
+ 	readonly repository?: LoomServices["repository"];
++	readonly sessionOwnership?: LoomServices["sessionOwnership"];
+ 	readonly keywordIndex?: LoomServices["keywordIndex"];
+ 	readonly embedding?: LoomServices["embedding"];
+ 	readonly vectors?: LoomServices["vectors"];
+@@ -47,7 +53,10 @@ export interface LoomNext {
+ 	readonly runtime: LoomRuntime;
+ 	/** `sqlite-readonly` 模式下打开的连接；其它模式为 null。 */
+ 	readonly connection: SqliteConnection | null;
+-	/** 幂等。先停运行时，再关连接；错误收集后上报，不抛。 */
++	/**
++	 * 幂等。先停运行时；只有确认后台任务已退出后才关连接。
++	 * 任务未退出时保留连接（fail-closed），后续调用可重试；错误收集后上报，不抛。
++	 */
+ 	dispose(): Promise<void>;
+ }
+ 
+@@ -55,15 +64,35 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 	const log = overrides.logger ?? logger ?? new ConsoleLogger("memory-loom-next", config.logLevel);
+ 
+ 	let connection: SqliteConnection | null = null;
+-	if (config.storage.mode === "sqlite-readonly") {
+-		const path = config.storage.path.trim();
+-		if (path.length === 0) {
+-			throw new DataCorruption("storage.mode=sqlite-readonly 时必须给出 storage.path", { mode: config.storage.mode });
++	let sqliteRepository: SqliteMemoryRepository | null = null;
++	let sqliteOwnership: SqliteSessionOwnership | null = null;
++	try {
++		if (config.storage.mode === "sqlite-readonly") {
++			const path = config.storage.path.trim();
++			if (path.length === 0) {
++				throw new DataCorruption("storage.mode=sqlite-readonly 时必须给出 storage.path", { mode: config.storage.mode });
++			}
++			/*
++			 * P1 只读兼容层：接受 v1–v12（只读、绝不迁移）。版本闸门在
++			 * `openExistingDatabase` 内，读路径缺列由仓储按旧版默认值兼容。
++			 */
++			connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
++			sqliteRepository = new SqliteMemoryRepository(connection);
++			sqliteOwnership = new SqliteSessionOwnership(connection);
++			log.info("storage.opened", { path, schemaVersion: connection.schemaVersion, readOnly: connection.readOnly });
++		} else {
++			log.info("storage.disabled", { mode: config.storage.mode });
+ 		}
+-		connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: [12] });
+-		log.info("storage.opened", { path, schemaVersion: connection.schemaVersion, readOnly: connection.readOnly });
+-	} else {
+-		log.info("storage.disabled", { mode: config.storage.mode });
++	} catch (error) {
++		/* 连接打开后任何装配失败都要释放句柄，否则 Windows 上文件会被占住。 */
++		if (connection !== null) {
++			try {
++				connection.close();
++			} catch {
++				/* 关闭失败不能盖住原始错误。 */
++			}
++		}
++		throw error;
+ 	}
+ 
+ 	const queue =
+@@ -71,7 +100,12 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 		new InMemoryTaskQueue({
+ 			concurrency: config.queue.concurrency,
+ 			onError: (task, error) => {
+-				log.error("queue.task.failed", { task: task.name, message: error instanceof Error ? error.message : String(error) });
++				/*
++				 * E-04：不得输出原始 error.message / String(error) / 异常对象
++				 * （异常消息可能夹带原文、身份或路径）。只记录安全分类字段，
++				 * 日志级别与任务失败语义（submit reject 原异常）保持不变。
++				 */
++				log.error("queue.task.failed", { task: task.name, ...summarizeError(error) });
+ 			}
+ 		});
+ 
+@@ -79,8 +113,17 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 		logger: log,
+ 		clock: overrides.clock ?? new SystemClock(),
+ 		audit: overrides.audit ?? new InMemoryAudit(),
++		/*
++		 * 生产默认装配只用 `refusingAuthorizer`（拒绝一切）。`contextAuthorizer`
++		 * 留给宿主适配层接线，`staticAuthorizer` 仅测试使用——本文件不导入两者，
++		 * 因此默认装配不可能变成"静态放行"。
++		 */
+ 		authorizer: overrides.authorizer ?? refusingAuthorizer("本批未接入宿主认证，默认拒绝"),
+-		repository: overrides.repository ?? new UnimplementedMemoryRepository(),
++		repository: overrides.repository ?? sqliteRepository ?? new UnimplementedMemoryRepository(),
++		sessionOwnership:
++			overrides.sessionOwnership ??
++			sqliteOwnership ??
++			refusingSessionOwnership("本批未接入会话归属数据源，默认拒绝"),
+ 		keywordIndex: overrides.keywordIndex ?? new UnimplementedKeywordIndex(),
+ 		embedding: overrides.embedding ?? new UnconfiguredEmbedding("embedding.mode=off"),
+ 		vectors: overrides.vectors ?? new UnimplementedVectorIndex(),
+@@ -91,21 +134,31 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 
+ 	const runtime = new LoomRuntime(services, { drainTimeoutMs: config.queue.drainTimeoutMs });
+ 
+-	let disposed = false;
++	let connectionClosed = connection === null;
+ 	const dispose = async (): Promise<void> => {
+-		if (disposed) return;
+-		disposed = true;
+ 		const report = await runtime.stop("dispose");
+-		if (connection !== null) {
++		/*
++		 * fail-closed：只有确认后台任务已真正退出（settled）才关闭连接。
++		 * 任务忽略 abort 且超过关闭超时时，这里保留连接，等后续 dispose 重试；
++		 * 否则任务可能仍在使用数据库句柄，提前 close 会把资源拔掉。
++		 */
++		if (connection !== null && !connectionClosed && report.settled) {
+ 			try {
+ 				connection.close();
++				connectionClosed = true;
+ 				log.info("storage.closed", { path: connection.path });
+ 			} catch (error) {
+ 				log.error("storage.close.failed", { message: error instanceof Error ? error.message : String(error) });
+ 			}
+ 		}
+-		if (report.errors.length > 0) {
+-			log.error("runtime.dispose.incomplete", { errorCount: report.errors.length, drained: report.drained });
++		if (report.errors.length > 0 || !report.settled || !connectionClosed) {
++			log.error("runtime.dispose.incomplete", {
++				errorCount: report.errors.length,
++				drained: report.drained,
++				settled: report.settled,
++				runningTasks: report.runningTasks,
++				connectionClosed
++			});
+ 		}
+ 	};
+ 
+diff --git a/next-src-6d11c44/src/domain/access.ts b/next-src-6d11c44/src/domain/access.ts
+index 6a39671..921d777 100644
+--- a/next-src-6d11c44/src/domain/access.ts
++++ b/next-src-6d11c44/src/domain/access.ts
+@@ -15,7 +15,45 @@ import { sameIdentity, type IdentityId, type SessionId } from "./ids.js";
+  *
+  * `isMaster` 只影响**读**。写永不越权：主人也不能往别人的身份里写记忆，
+  * 因为"以别人名义产生记忆"比"读到别人的记忆"更难在事后发现。
++ *
++ * 可信性（P0-A1 加固）：
++ *   - 只有 `issueAccessScope` 能把对象登记进模块私有的 `issued` 集合；普通对象
++ *     字面量、展开复制的副本都不在其中。`isTrustedScope` / `mayRead` / `mayWrite` /
++ *     `assertMayRead` / `assertMayWrite` 全部先查这张表。
++ *   - 接口带一个未导出的符号位（`scopeBrand`），使 TypeScript 侧也无法用字面量
++ *     拼出 `AccessScope`；运行期仍以 `issued` 为准（符号位可被反射复制，登记表不能）。
++ *   - 签发函数**不从 `src/index.ts` 导出**，普通调用方拿不到签发入口。
++ *
++ * ## 威胁模型（P0-A1 定向修订明确）
++ *
++ * 本机制防的是**调用路径误用**，不是"同进程恶意代码"：
++ *   - 防：普通业务代码用对象字面量 / 展开副本 / 工具参数里的 identityId 造一个
++ *     scope 去调用例或仓储；以及未授权时回落 master。
++ *   - 不防：同一 JS 进程内能 `import` 本模块并直接调用 `issueAccessScope` 的
++ *     代码。`issued`（WeakSet）与 `scopeBrand` 都**不是**密码学隔离，也不声称
++ *     能阻止同进程代码主动调用签发函数——它们只让"随手造 scope"在类型与
++ *     运行期都失败。
++ *   - 真正的信任边界是 **Host Adapter**：它从宿主已认证上下文构造
++ *     `HostAuthContext`。**工具参数（`args.identityId` / `args.isMaster` 等）
++ *     永远不得成为授权主体来源**（见 `application/ports/authorizer.ts`）。
++ *
++ * ## API 分层
++ *   - 公开 API（`src/index.ts` 导出）：`AccessScope` 类型、`isTrustedScope`、
++ *     `mayRead` / `mayWrite` / `assertMayRead` / `assertMayWrite`。
++ *   - 内部模块 API：`issueAccessScope` —— 只供 `application/ports/authorizer.ts`
++ *     使用，不从 `src/index.ts` 导出。
++ *   - 测试专用 API：不在本文件；测试经 `contextAuthorizer()` 或 `staticAuthorizer()`
++ *     （`application/ports/authorizer.ts`，后者仅测试使用）获得 scope。
++ *   - 装配默认仍是 `refusingAuthorizer`（见 `composition/container.ts`），本批
++ *     **未接入宿主认证**。
+  */
++
++const scopeBrand: unique symbol = Symbol("memory-loom.AccessScope.trusted");
++
++/** 已签发 scope 的登记表（模块私有）。只有 `issueAccessScope` 能写入。
++ * 这是"防误用"登记，不是同进程隔离边界（见文件头威胁模型）。 */
++const issued = new WeakSet<object>();
++
+ export interface AccessScope {
+ 	/** 本次调用的真实主体。不为空（由 `toIdentityId` 保证）。 */
+ 	readonly identityId: IdentityId;
+@@ -25,14 +63,69 @@ export interface AccessScope {
+ 	readonly isMaster: boolean;
+ 	/** 这个 scope 是怎么来的（`"host:agent"` / `"test:static"`）。只用于审计与诊断。 */
+ 	readonly source: string;
++	/** 可信性符号位：只有 `issueAccessScope` 产出的对象才带它。 */
++	readonly [scopeBrand]: true;
++}
++
++/** 签发 scope 所需的最小字段。只供 `Authorizer` 实现调用。 */
++export interface AccessScopeFields {
++	readonly identityId: IdentityId;
++	readonly sessionId: SessionId | null;
++	readonly isMaster: boolean;
++	readonly source: string;
++}
++
++/**
++ * 签发一个可信 scope（冻结 + 登记）。
++ *
++ * **内部模块 API（不是公开 API，也不是安全沙箱）**：只供
++ * `application/ports/authorizer.ts` 使用，**不要从 `src/index.ts` 导出**——
++ * 那等于给所有调用方一个伪造入口。但同进程代码若能深层 import 本模块，
++ * 仍可直接调用本函数；这里不声称能阻止它。
++ */
++export function issueAccessScope(fields: AccessScopeFields): AccessScope {
++	if (typeof fields.identityId !== "string" || fields.identityId.trim().length === 0) {
++		throw new Unauthorized("授权主体缺失，拒绝签发访问范围");
++	}
++	if (
++		fields.sessionId !== null &&
++		(typeof fields.sessionId !== "string" || fields.sessionId.trim().length === 0)
++	) {
++		throw new Unauthorized("授权会话标识非法，拒绝签发访问范围");
++	}
++	if (typeof fields.isMaster !== "boolean") {
++		throw new Unauthorized("授权管理员位非法，拒绝签发访问范围");
++	}
++	if (typeof fields.source !== "string" || fields.source.trim().length === 0) {
++		throw new Unauthorized("授权来源标记缺失，拒绝签发访问范围");
++	}
++	const raw: AccessScope = {
++		identityId: fields.identityId,
++		sessionId: fields.sessionId,
++		isMaster: fields.isMaster,
++		source: fields.source,
++		[scopeBrand]: true
++	};
++	const scope: AccessScope = Object.freeze(raw);
++	issued.add(scope);
++	return scope;
++}
++
++/** 该值是否由可信授权流程签发。任何未经签发的字面量都返回 false。 */
++export function isTrustedScope(value: unknown): value is AccessScope {
++	return typeof value === "object" && value !== null && issued.has(value);
+ }
+ 
+ export function mayRead(scope: AccessScope, owner: IdentityId): boolean {
++	if (!isTrustedScope(scope)) return false;
+ 	if (scope.isMaster) return true;
+ 	return sameIdentity(scope.identityId, owner);
+ }
+ 
+ export function assertMayRead(scope: AccessScope, owner: IdentityId): void {
++	if (!isTrustedScope(scope)) {
++		throw new Unauthorized("访问范围未经可信授权流程签发");
++	}
+ 	if (mayRead(scope, owner)) return;
+ 	throw new Unauthorized("没有读取该身份记忆的权限", {
+ 		actor: scope.identityId,
+@@ -48,10 +141,14 @@ export function assertMayRead(scope: AccessScope, owner: IdentityId): void {
+  * 给写路径也加上 master 旁路。
+  */
+ export function mayWrite(scope: AccessScope, owner: IdentityId): boolean {
++	if (!isTrustedScope(scope)) return false;
+ 	return sameIdentity(scope.identityId, owner);
+ }
+ 
+ export function assertMayWrite(scope: AccessScope, owner: IdentityId): void {
++	if (!isTrustedScope(scope)) {
++		throw new Unauthorized("访问范围未经可信授权流程签发");
++	}
+ 	if (mayWrite(scope, owner)) return;
+ 	throw new Unauthorized("不能以其他身份写入记忆", {
+ 		actor: scope.identityId,
+diff --git a/next-src-6d11c44/src/domain/errors.ts b/next-src-6d11c44/src/domain/errors.ts
+index e0d8c10..1b3625c 100644
+--- a/next-src-6d11c44/src/domain/errors.ts
++++ b/next-src-6d11c44/src/domain/errors.ts
+@@ -1,23 +1,30 @@
+ /**
+- * 新骨架的错误分类（§11.4 的类型契约要求"错误类型明确，避免静默吞错"）。
++ * 统一错误分类与错误码（唯一来源）。
+  *
+  * 旧版全仓只有 1 个自定义错误类、32 处空 `catch {}`，调用方无法区分
+  * "没有数据" 与 "数据库坏了"。这一层把错误分成有限几族，让上层能按族决策：
+  * 拒绝 / 降级 / 重试 / 上报。
+  *
+- * 约定：**任何"本批尚未实现"的路径一律抛 `NotImplementedYet`，不返回空值。**
+- * 空数组会被上层当成"查过了，确实没有"，这是最危险的一种伪装。
++ * 约束：
++ *   - **新错误码只能加在 `ERROR_CODES`**，`LoomErrorCode` 从常量表推导；
++ *     其它模块不得再维护一套同义字符串。
++ *   - 本文件是 `domain`，不依赖任何运行时模块。
++ *   - 任何"尚未实现"的路径一律抛 `NotImplementedYet`，不返回空值。
++ *     空数组会被上层当成"查过了，确实没有"，这是最危险的一种伪装。
+  */
+ 
+-export type LoomErrorCode =
+-	| "invalid-identity"
+-	| "unauthorized"
+-	| "not-found"
+-	| "data-corruption"
+-	| "unavailable"
+-	| "conflict"
+-	| "aborted"
+-	| "not-implemented";
++export const ERROR_CODES = Object.freeze({
++	invalidIdentity: "invalid-identity",
++	unauthorized: "unauthorized",
++	notFound: "not-found",
++	dataCorruption: "data-corruption",
++	unavailable: "unavailable",
++	conflict: "conflict",
++	aborted: "aborted",
++	notImplemented: "not-implemented"
++} as const);
++
++export type LoomErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
+ 
+ export class LoomError extends Error {
+ 	readonly code: LoomErrorCode;
+@@ -34,7 +41,7 @@ export class LoomError extends Error {
+ /** 身份标识为空或形状非法。空字符串必须在拼 SQL 之前就被拒绝。 */
+ export class InvalidIdentityId extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("invalid-identity", message, details);
++		super(ERROR_CODES.invalidIdentity, message, details);
+ 		this.name = "InvalidIdentityId";
+ 	}
+ }
+@@ -42,7 +49,7 @@ export class InvalidIdentityId extends LoomError {
+ /** 越权读写。属于安全事件，调用方必须记审计，不得静默返回空。 */
+ export class Unauthorized extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("unauthorized", message, details);
++		super(ERROR_CODES.unauthorized, message, details);
+ 		this.name = "Unauthorized";
+ 	}
+ }
+@@ -50,15 +57,15 @@ export class Unauthorized extends LoomError {
+ /** 目标不存在（会话、引用、身份）。与 `Unauthorized` 分开：前者不该泄露存在性。 */
+ export class NotFound extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("not-found", message, details);
++		super(ERROR_CODES.notFound, message, details);
+ 		this.name = "NotFound";
+ 	}
+ }
+ 
+-/** 库里的数据不满足契约（缺列、版本不符、行形状错误）。 */
++/** 库里的数据不满足契约（缺列、版本不符、行形状错误、区间不完整）。 */
+ export class DataCorruption extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("data-corruption", message, details);
++		super(ERROR_CODES.dataCorruption, message, details);
+ 		this.name = "DataCorruption";
+ 	}
+ }
+@@ -66,7 +73,7 @@ export class DataCorruption extends LoomError {
+ /** 外部能力不可用（模型、向量服务、扩展未加载）。**必须 fail closed，不得降级为"空结果"。** */
+ export class Unavailable extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("unavailable", message, details);
++		super(ERROR_CODES.unavailable, message, details);
+ 		this.name = "Unavailable";
+ 	}
+ }
+@@ -74,7 +81,7 @@ export class Unavailable extends LoomError {
+ /** 唯一键冲突或并发写冲突。 */
+ export class Conflict extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("conflict", message, details);
++		super(ERROR_CODES.conflict, message, details);
+ 		this.name = "Conflict";
+ 	}
+ }
+@@ -82,7 +89,7 @@ export class Conflict extends LoomError {
+ /** 被取消（关停、超时、显式 abort）。 */
+ export class Aborted extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("aborted", message, details);
++		super(ERROR_CODES.aborted, message, details);
+ 		this.name = "Aborted";
+ 	}
+ }
+@@ -96,7 +103,7 @@ export class NotImplementedYet extends LoomError {
+ 	readonly todo: readonly string[];
+ 
+ 	constructor(feature: string, todo: readonly string[]) {
+-		super("not-implemented", `${feature} 尚未实现（本批只交付骨架）`, { feature, todo });
++		super(ERROR_CODES.notImplemented, `${feature} 尚未实现（本批只交付骨架）`, { feature, todo });
+ 		this.name = "NotImplementedYet";
+ 		this.feature = feature;
+ 		this.todo = todo;
+diff --git a/next-src-6d11c44/src/domain/memory.ts b/next-src-6d11c44/src/domain/memory.ts
+deleted file mode 100644
+index 1dc6909..0000000
+--- a/next-src-6d11c44/src/domain/memory.ts
++++ /dev/null
+@@ -1,57 +0,0 @@
+-import type { IdentityId, SessionId } from "./ids.js";
+-
+-/**
+- * 记忆的领域形状。
+- *
+- * 这一层只放"业务上是什么"，不放"数据库里长什么样"：
+- *   - `RawTurn` 是 L0 原话（逐字，用户/助手/工具）。
+- *   - `MemoryLayer` 区分权威层与派生层。**派生层可以整层删掉重建**，
+- *     这是向量索引与 Embedding 的定位（任务书："可删除、可重建的派生数据"）。
+- *   - 数据库行形状（`Row`）不在这里，在 Infrastructure 的 hydrate 层，
+- *     校验通过后才变成这里的类型（§11.4 的双型制）。
+- */
+-
+-export type TurnRole = "user" | "assistant" | "tool";
+-
+-/** 一条 L0 原话。`seq` 是会话内的单调序号，不是全局行号。 */
+-export interface RawTurn {
+-	readonly identityId: IdentityId;
+-	readonly sessionId: SessionId;
+-	/** 会话内单调递增的序号。同一 turn 可能有多条（用户/助手/工具）。 */
+-	readonly seq: number;
+-	/** 逻辑轮次。多条 seq 可以属于同一 turn。 */
+-	readonly turn: number;
+-	readonly role: TurnRole;
+-	/** 原话。**逐字**，不许在这个字段上做摘要。 */
+-	readonly text: string;
+-	readonly at: number;
+-	/** 写入时已知的时区；未知为 null，读取方不得假设。 */
+-	readonly timeZone: string | null;
+-}
+-
+-/**
+- * 记忆层。`archive` 是 ARC 压缩层的逻辑名，不是另一张表。
+- *
+- * 权威层：`l0` / `fact` / `event`（不可由其它层重算）。
+- * 派生层：`vector` / `keyword`（索引），整层可 drop 后重建。
+- */
+-export type MemoryLayer = "l0" | "fact" | "event" | "archive" | "doc" | "vector" | "keyword";
+-
+-/** 跨层的引用。`id` 是各层自己的主键字符串化，不做跨层语义。 */
+-export interface LayerRef {
+-	readonly layer: MemoryLayer;
+-	readonly id: string;
+-}
+-
+-/** 一个检索候选：来自某个通道、带该通道自己的分。分数**跨通道不可比**。 */
+-export interface Candidate {
+-	readonly ref: LayerRef;
+-	readonly channel: string;
+-	readonly score: number;
+-}
+-
+-/** 渲染预算。单位是 token 估算值，不是字符。 */
+-export interface Budget {
+-	readonly tokens: number;
+-	readonly chars: number;
+-}
+diff --git a/next-src-6d11c44/src/host/dsh/logger-adapter.ts b/next-src-6d11c44/src/host/dsh/logger-adapter.ts
+index eec4ef3..174f585 100644
+--- a/next-src-6d11c44/src/host/dsh/logger-adapter.ts
++++ b/next-src-6d11c44/src/host/dsh/logger-adapter.ts
+@@ -1,5 +1,5 @@
+ import type { Context } from "@deepseek-ai/cordis";
+-import type { Logger, LogFields } from "../../application/ports/logger.js";
++import { redactLogFields, type Logger, type LogFields } from "../../application/ports/logger.js";
+ 
+ /**
+  * 宿主 logger → 应用 logger 的适配。
+@@ -7,13 +7,19 @@ import type { Logger, LogFields } from "../../application/ports/logger.js";
+  * 这是 Host Adapter 存在的理由之一：cordis 的 `LoggerMethod` 是
+  * `(format: any, ...param: any[]) => void`（printf 风格），应用层要的是
+  * `(event, fields)`。适配放在这里，业务代码就永远不需要知道 printf 占位符。
++ *
++ * E-03：宿主 logger 拿到的是**已脱敏**的 fields——与 `ConsoleLogger` 共用
++ * `application/ports/logger.ts` 的同一套规则（顶层/嵌套敏感键、Error 对象、
++ * 循环引用），避免 `hostLogger` 把原始 fields 直接 `%o` 给宿主绕过脱敏。
++ * 脱敏失败时按原有语义吞掉日志错误，不影响业务。
+  */
+ export function hostLogger(ctx: Context, name: string): Logger {
+ 	const base = ctx.logger(name);
+ 	const emit = (level: "debug" | "info" | "warn" | "error", event: string, fields?: LogFields): void => {
+ 		try {
+-			if (fields === undefined) base[level](event);
+-			else base[level](`${event} %o`, fields);
++			const safe = redactLogFields(fields);
++			if (safe === undefined) base[level](event);
++			else base[level](`${event} %o`, safe);
+ 		} catch {
+ 			/* 日志自身失败不得影响业务；宿主 logger 在关停阶段可能已经失效。 */
+ 		}
+diff --git a/next-src-6d11c44/src/index.ts b/next-src-6d11c44/src/index.ts
+index 92fbc50..93266c5 100644
+--- a/next-src-6d11c44/src/index.ts
++++ b/next-src-6d11c44/src/index.ts
+@@ -24,14 +24,15 @@ export {
+ } from "./application/use-cases/recall.js";
+ 
+ export type { AccessScope } from "./domain/access.js";
+-export { assertMayRead, assertMayWrite, mayRead, mayWrite } from "./domain/access.js";
++export { assertMayRead, assertMayWrite, isTrustedScope, mayRead, mayWrite } from "./domain/access.js";
+ export type { IdentityId, SessionId } from "./domain/ids.js";
+ export { sameIdentity, sameSession, toIdentityId, toSessionId } from "./domain/ids.js";
+-export type { Budget, Candidate, LayerRef, MemoryLayer, RawTurn, TurnRole } from "./domain/memory.js";
++export type { Budget, Candidate, LayerRef, MemoryLayer, RawTurn, TurnRole } from "./domain/types.js";
+ export {
+ 	Aborted,
+ 	Conflict,
+ 	DataCorruption,
++	ERROR_CODES,
+ 	InvalidIdentityId,
+ 	LoomError,
+ 	NotFound,
+@@ -47,11 +48,30 @@ export type { Logger, LogFields, LogLevel } from "./application/ports/logger.js"
+ export { silentLogger } from "./application/ports/logger.js";
+ export type { AuditAction, AuditEntry, AuditOutcome, AuditSink } from "./application/ports/audit.js";
+ export type { Authorizer, HostAuthContext } from "./application/ports/authorizer.js";
+-export { refusingAuthorizer, staticAuthorizer } from "./application/ports/authorizer.js";
+-export type { AppendResult, MemoryRepository, RepositoryHealth } from "./application/ports/memory-repository.js";
++/*
++ * API 分层（P0-A1 定向修订明确）：
++ *   - 公开 API：本文件导出的都是公开面。
++ *   - 内部模块 API：`contextAuthorizer`（`application/ports/authorizer.ts`）与
++ *     `issueAccessScope`（`domain/access.ts`）——它们能签发可信 `AccessScope`，
++ *     **不**从这里导出，否则等于给所有调用方一个伪造入口。
++ *   - 测试专用 API：`staticAuthorizer`（`application/ports/authorizer.ts`），
++ *     仅测试按模块路径引用；不进入生产默认装配。
++ *
++ * 边界声明：隐藏导出**不是**安全边界——同进程代码若能深层 import 仍可触达
++ * 签发函数；真正的可信主体来源是 Host Adapter（本批未接线）。详见
++ * `domain/access.ts` 与 `application/ports/authorizer.ts` 的威胁模型说明。
++ */
++export { refusingAuthorizer } from "./application/ports/authorizer.js";
++export type {
++	AppendResult,
++	MemoryRepository,
++	RepositoryHealth,
++	SessionOwnership
++} from "./application/ports/memory-repository.js";
++export { refusingSessionOwnership } from "./application/ports/memory-repository.js";
+ export type { KeywordHit, KeywordIndex } from "./application/ports/keyword-index.js";
+ export type { EmbeddingProvider, ProviderHealth } from "./application/ports/embedding-provider.js";
+ export type { VectorHit, VectorIndex, VectorIndexStats, VectorRow } from "./application/ports/vector-index.js";
+ export type { CompletionReply, CompletionRequest, LanguageModel } from "./application/ports/language-model.js";
+ export type { FusedItem, RankedList, Ranker } from "./application/ports/ranker.js";
+-export type { BackgroundTask, QueueStats, TaskQueue } from "./application/ports/task-queue.js";
++export type { BackgroundTask, QueueCloseReport, QueueStats, TaskQueue } from "./application/ports/task-queue.js";
+diff --git a/next-src-6d11c44/src/infrastructure/logging/console-logger.ts b/next-src-6d11c44/src/infrastructure/logging/console-logger.ts
+index 0d9309b..4efea4a 100644
+--- a/next-src-6d11c44/src/infrastructure/logging/console-logger.ts
++++ b/next-src-6d11c44/src/infrastructure/logging/console-logger.ts
+@@ -1,4 +1,4 @@
+-import type { Logger, LogFields } from "../../application/ports/logger.js";
++import { redactLogFields, type Logger, type LogFields } from "../../application/ports/logger.js";
+ 
+ /**
+  * 控制台 logger：一行一个 JSON 对象，写 stderr。
+@@ -6,21 +6,10 @@ import type { Logger, LogFields } from "../../application/ports/logger.js";
+  * 为什么不用 `console.log` 拼字符串：诊断字段（通道数、耗时、错误码）必须能被
+  * 机器读。旧版 `memory_doctor` 的输出是人读的文本，出问题时只能靠 grep。
+  *
+- * 脱敏：`fields` 由调用方给，但这里再挡一层——键名命中 `text` / `body` / `query`
+- * 的值一律替换成 `[redacted:length]`。这一层不是万能的（嵌套对象里的同名键挡不住），
+- * 所以真正的规则是"调用方不要传原文"，这里只是最后一道便宜的保险。
++ * 脱敏：`fields` 由调用方给，但这里再挡一层——统一走 `logger.ts` 的
++ * `redactLogFields`（顶层/嵌套敏感键、Error 对象、循环引用）。这一层仍然不是
++ * 万能的，所以真正的规则是"调用方不要传原文"，这里只是最后一道便宜的保险。
+  */
+-const SENSITIVE_KEYS = new Set(["text", "body", "query", "prompt", "content", "secret", "token", "key"]);
+-
+-function scrub(fields: LogFields | undefined): LogFields | undefined {
+-	if (fields === undefined) return undefined;
+-	const out: Record<string, unknown> = {};
+-	for (const [key, value] of Object.entries(fields)) {
+-		out[key] = SENSITIVE_KEYS.has(key.toLowerCase()) && typeof value === "string" ? `[redacted:${value.length}]` : value;
+-	}
+-	return out;
+-}
+-
+ export class ConsoleLogger implements Logger {
+ 	readonly #level: number;
+ 	readonly #name: string;
+@@ -45,7 +34,13 @@ export class ConsoleLogger implements Logger {
+ 
+ 	#write(level: "debug" | "info" | "warn" | "error", event: string, fields?: LogFields): void {
+ 		if ({ debug: 10, info: 20, warn: 30, error: 40 }[level] < this.#level) return;
+-		const line = JSON.stringify({ at: new Date().toISOString(), level, name: this.#name, event, fields: scrub(fields) });
++		const line = JSON.stringify({
++			at: new Date().toISOString(),
++			level,
++			name: this.#name,
++			event,
++			fields: redactLogFields(fields)
++		});
+ 		process.stderr.write(`${line}\n`);
+ 	}
+ }
+diff --git a/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts b/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
+index 04873ec..b2e2c57 100644
+--- a/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
++++ b/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
+@@ -1,7 +1,7 @@
+ import { NotImplementedYet } from "../../domain/errors.js";
+ import type { AccessScope } from "../../domain/access.js";
+ import type { IdentityId, SessionId } from "../../domain/ids.js";
+-import type { LayerRef, MemoryLayer, RawTurn } from "../../domain/memory.js";
++import type { LayerRef, MemoryLayer, RawTurn } from "../../domain/types.js";
+ import type { AppendResult, MemoryRepository, RepositoryHealth } from "../../application/ports/memory-repository.js";
+ import type { KeywordHit, KeywordIndex } from "../../application/ports/keyword-index.js";
+ import type { VectorHit, VectorIndex, VectorIndexStats, VectorRow } from "../../application/ports/vector-index.js";
+diff --git a/next-src-6d11c44/src/infrastructure/queue/in-memory-queue.ts b/next-src-6d11c44/src/infrastructure/queue/in-memory-queue.ts
+index 7409f8e..24a01b5 100644
+--- a/next-src-6d11c44/src/infrastructure/queue/in-memory-queue.ts
++++ b/next-src-6d11c44/src/infrastructure/queue/in-memory-queue.ts
+@@ -1,5 +1,10 @@
+ import { Aborted } from "../../domain/errors.js";
+-import type { BackgroundTask, QueueStats, TaskQueue } from "../../application/ports/task-queue.js";
++import type {
++	BackgroundTask,
++	QueueCloseReport,
++	QueueStats,
++	TaskQueue
++} from "../../application/ports/task-queue.js";
+ 
+ interface Waiting {
+ 	readonly task: BackgroundTask;
+@@ -14,7 +19,7 @@ export interface InMemoryQueueOptions {
+ 	readonly onError?: (task: BackgroundTask, error: unknown) => void;
+ }
+ 
+-/** 关闭时等待在跑任务的上限。超过即视为"任务不响应取消"，强行走完关闭流程。 */
++/** 关闭时等待在跑任务退出的默认上限（毫秒）。超时不会伪报成功，而是返回 settled=false。 */
+ const CLOSE_DRAIN_TIMEOUT_MS = 5000;
+ 
+ /**
+@@ -31,6 +36,10 @@ const CLOSE_DRAIN_TIMEOUT_MS = 5000;
+  *     会在 Node 里溢出成 1ms 并打印警告，把"无限等"变成"立刻超时"。
+  *   - `close()` 先 abort 正在跑的，再 reject 排队的；两者都带 `Aborted`，避免
+  *     上层把"关停"误判成"任务本身失败"。
++ *   - **reject 排队任务 / 发出 abort 都不会把任务算作已退出**：`#running` 只在
++ *     `#run` 的 `finally`（即任务 promise 真正结算）里减少。Promise 无法强制终止
++ *     不响应取消的任务，所以超时后 `close()` 返回 `settled=false`、`running>0`，
++ *     而不是假装关闭成功；调用方必须据此保留资源。
+  *   - 关闭后仍在跑的任务结束时，必须**照样通知空转等待者**，否则 `close()` 会挂住。
+  */
+ export class InMemoryTaskQueue implements TaskQueue {
+@@ -44,6 +53,7 @@ export class InMemoryTaskQueue implements TaskQueue {
+ 	#failed = 0;
+ 	#started = false;
+ 	#closed = false;
++	#cancelledQueued = 0;
+ 
+ 	constructor(options: InMemoryQueueOptions = {}) {
+ 		this.#concurrency = Math.max(1, Math.trunc(options.concurrency ?? 1));
+@@ -97,18 +107,31 @@ export class InMemoryTaskQueue implements TaskQueue {
+ 		});
+ 	}
+ 
+-	async close(): Promise<void> {
+-		if (this.#closed) {
+-			await this.drain(0);
+-			return;
++	async close(timeoutMs: number = CLOSE_DRAIN_TIMEOUT_MS): Promise<QueueCloseReport> {
++		if (!this.#closed) {
++			this.#closed = true;
++			this.#abort.abort(new Aborted("队列正在关闭", {}));
++			const queued = this.#waiting.splice(0);
++			this.#cancelledQueued = queued.length;
++			for (const entry of queued) {
++				entry.reject(new Aborted("队列已关闭，任务被取消", { task: entry.task.name }));
++			}
+ 		}
+-		this.#closed = true;
+-		this.#abort.abort(new Aborted("队列正在关闭", {}));
+-		for (const entry of this.#waiting.splice(0)) {
+-			entry.reject(new Aborted("队列已关闭，任务被取消", { task: entry.task.name }));
++		/*
++		 * 幂等重入：不重复 abort / reject；只按当前真实状态重新等待并报告。
++		 * 超时后仍有任务在跑时如实返回 settled=false，绝不把 abort 已发出当成已退出。
++		 */
++		const waitMs = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : CLOSE_DRAIN_TIMEOUT_MS;
++		if (this.#running > 0) {
++			await this.drain(waitMs);
+ 		}
+-		/* 在跑的任务收到 abort 后应当尽快返回；不响应的任务不能拖住关停。 */
+-		await this.drain(CLOSE_DRAIN_TIMEOUT_MS);
++		return {
++			settled: this.#running === 0,
++			running: this.#running,
++			cancelledQueued: this.#cancelledQueued,
++			completed: this.#completed,
++			failed: this.#failed
++		};
+ 	}
+ 
+ 	#idle(): boolean {
+diff --git a/next-src-6d11c44/src/infrastructure/sqlite/connection.ts b/next-src-6d11c44/src/infrastructure/sqlite/connection.ts
+deleted file mode 100644
+index 44cf8e2..0000000
+--- a/next-src-6d11c44/src/infrastructure/sqlite/connection.ts
++++ /dev/null
+@@ -1,80 +0,0 @@
+-import { existsSync } from "node:fs";
+-import { DatabaseSync } from "node:sqlite";
+-import { DataCorruption } from "../../domain/errors.js";
+-
+-/**
+- * 打开**已存在**的 SQLite 库，只读。
+- *
+- * 三条硬约束（本批的红线）：
+- *   1. **绝不创建库**。路径不存在直接抛 `DataCorruption`。旧版 `openDatabase`
+- *      是"打开或创建"，重写期最危险的动作就是让某个新入口顺手建出一个空库，
+- *      然后旧库看起来"丢了"。
+- *   2. **绝不迁移**。只读 `PRAGMA user_version` 做版本记录；版本不在已知集合里
+- *      就拒绝打开（抛错），而不是尝试升级。v13 的写入必须由专门的迁移批次负责。
+- *   3. **默认只读**。写连接要显式传 `readOnly: false`，且本批没有任何调用方这样做。
+- *
+- * 为什么不是 `Repository` 的实现：仓储的语义是"给我某个身份的记忆"，需要先有
+- * `AccessScope → WHERE` 的翻译与区间完整性校验（B1 那套判据）。本批只验证
+- * "能安全地打开旧库并说出它的版本"，其余留给下一批。
+- */
+-export interface OpenExistingOptions {
+-	readonly path: string;
+-	/** 默认 true。写成 false 需要显式理由，且本批不提供写入路径。 */
+-	readonly readOnly?: boolean;
+-	/** 允许的 `user_version` 集合。缺省则不校验（仅诊断用）。 */
+-	readonly knownSchemaVersions?: readonly number[];
+-}
+-
+-export interface SqliteConnection {
+-	readonly path: string;
+-	/** 打开时读到的 `user_version`。 */
+-	readonly schemaVersion: number;
+-	readonly readOnly: boolean;
+-	/** 原始句柄。仅 Infrastructure 内部与诊断使用，不得外泄给 Application。 */
+-	readonly db: DatabaseSync;
+-	close(): void;
+-}
+-
+-export function openExistingDatabase(options: OpenExistingOptions): SqliteConnection {
+-	const readOnly = options.readOnly ?? true;
+-	if (!existsSync(options.path)) {
+-		throw new DataCorruption("库文件不存在；本骨架不会创建新库", { path: options.path });
+-	}
+-
+-	const db = new DatabaseSync(options.path, { readOnly });
+-	try {
+-		const row = db.prepare("PRAGMA user_version").get() as { user_version?: unknown } | undefined;
+-		const schemaVersion = Number(row?.user_version ?? 0);
+-		if (!Number.isInteger(schemaVersion)) {
+-			throw new DataCorruption("user_version 不是整数", { path: options.path, raw: String(row?.user_version) });
+-		}
+-		const known = options.knownSchemaVersions;
+-		if (known !== undefined && !known.includes(schemaVersion)) {
+-			throw new DataCorruption("库版本不在已知集合内，拒绝打开（不做自动迁移）", {
+-				path: options.path,
+-				schemaVersion,
+-				known: [...known]
+-			});
+-		}
+-		let closed = false;
+-		return {
+-			path: options.path,
+-			schemaVersion,
+-			readOnly,
+-			db,
+-			close: () => {
+-				if (closed) return;
+-				closed = true;
+-				db.close();
+-			}
+-		};
+-	} catch (error) {
+-		/* 打开后任何一步失败都要关连接，否则 Windows 上文件句柄会挡住后续操作。 */
+-		try {
+-			db.close();
+-		} catch {
+-			/* 关闭失败不能盖住原始错误。 */
+-		}
+-		throw error;
+-	}
+-}
+diff --git a/next-src-6d11c44/test/architecture.test.mjs b/next-src-6d11c44/test/architecture.test.mjs
+index 26dc68d..2ae0e2f 100644
+--- a/next-src-6d11c44/test/architecture.test.mjs
++++ b/next-src-6d11c44/test/architecture.test.mjs
+@@ -1,6 +1,7 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+-import { readFileSync, readdirSync, statSync } from 'node:fs';
++import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
+ import { dirname, join } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { checkArchitecture } from '../tools/architecture.mjs';
+@@ -61,3 +62,35 @@ test('host 只经由 composition 进入业务层', () => {
+ 		assert.ok(!/application\/use-cases/.test(source), `${file} 绕过 composition 直接引了用例`);
+ 	}
+ });
++
++test('R7/R8 集中点：SQL 驱动只在 storage、配置 schema 只在 composition/config', () => {
++	const dir = mkdtempSync(join(tmpdir(), 'loom-arch-'));
++	try {
++		mkdirSync(join(dir, 'src', 'infrastructure', 'not-storage'), { recursive: true });
++		mkdirSync(join(dir, 'src', 'application'), { recursive: true });
++		mkdirSync(join(dir, 'src', 'domain'), { recursive: true });
++		writeFileSync(
++			join(dir, 'src', 'infrastructure', 'not-storage', 'leak.ts'),
++			"import { DatabaseSync } from 'node:sqlite';\nexport const x = DatabaseSync;\n"
++		);
++		writeFileSync(
++			join(dir, 'src', 'application', 'leak.ts'),
++			"import z from '@deepseek-ai/schemastery';\nexport const x = z;\n"
++		);
++		writeFileSync(
++			join(dir, 'src', 'domain', 'leak.ts'),
++			"import z from '@deepseek-ai/schemastery';\nexport const x = z;\n"
++		);
++		const result = checkArchitecture(dir);
++		assert.ok(
++			result.errors.some((line) => line.startsWith('R7') && line.includes('not-storage/leak.ts')),
++			'R7 必须拦住非 storage 目录的 node:sqlite 引用'
++		);
++		assert.ok(
++			result.errors.some((line) => line.startsWith('R8') && line.includes('application/leak.ts')),
++			'R8 必须拦住 composition/config.ts 之外的配置 schema 引用'
++		);
++	} finally {
++		rmSync(dir, { recursive: true, force: true });
++	}
++});
+diff --git a/next-src-6d11c44/test/lifecycle.test.mjs b/next-src-6d11c44/test/lifecycle.test.mjs
+index dca6e17..7700d39 100644
+--- a/next-src-6d11c44/test/lifecycle.test.mjs
++++ b/next-src-6d11c44/test/lifecycle.test.mjs
+@@ -1,10 +1,32 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { DatabaseSync } from 'node:sqlite';
+ import { createLoomNext, defaultLoomConfig, fixedClock, silentLogger } from '../dist/index.js';
+ import { InMemoryTaskQueue } from '../dist/infrastructure/queue/in-memory-queue.js';
+ 
+ const config = (overrides = {}) => ({ ...defaultLoomConfig(), ...overrides });
+ 
++function captureLogger() {
++	const entries = [];
++	const push = (level) => (event, fields) => entries.push({ level, event, fields });
++	return {
++		entries,
++		logger: { debug: push('debug'), info: push('info'), warn: push('warn'), error: push('error') }
++	};
++}
++
++function tempReadonlyDb() {
++	const dir = mkdtempSync(join(tmpdir(), 'loom-p0c-'));
++	const path = join(dir, 'memory.db');
++	const db = new DatabaseSync(path);
++	db.exec('CREATE TABLE note (v INTEGER); INSERT INTO note (v) VALUES (7); PRAGMA user_version = 12;');
++	db.close();
++	return { dir, path };
++}
++
+ test('运行时状态机：created → running → stopped，且 stop 幂等', async () => {
+ 	const loom = createLoomNext(config(), { logger: silentLogger, clock: fixedClock(1000) });
+ 	assert.equal(loom.runtime.state, 'created');
+@@ -91,12 +113,14 @@ test('关闭时取消在跑任务，并让 drain 及时返回', async () => {
+ 	assert.equal(queue.stats().running, 1);
+ 
+ 	const started = Date.now();
+-	await queue.close();
++	const report = await queue.close();
+ 	const elapsed = Date.now() - started;
+ 
+ 	assert.equal(aborted, true, '在跑任务必须收到 abort 信号');
+ 	await running;
+ 	assert.ok(elapsed < 1000, `关闭耗时过长：${elapsed}ms`);
++	assert.equal(report.settled, true);
++	assert.equal(report.running, 0);
+ });
+ 
+ test('drain 超时返回 false（不把"没等完"说成"等完了"）', async () => {
+@@ -156,5 +180,228 @@ test('运行时 stop 超时会报 drained=false，而不是假装干净', async
+ 
+ 	const report = await loom.runtime.stop('test');
+ 	assert.equal(report.drained, false, '有任务没结束就必须如实报告');
++	assert.equal(report.settled, true, '任务响应 abort 退出后，资源可以安全释放');
++	await task;
++});
++
++test('正常任务执行后关闭：报告区分已结束任务，重复 close / submit 幂等拒绝', async () => {
++	const queue = new InMemoryTaskQueue({ concurrency: 1 });
++	queue.start();
++	await queue.submit({ name: 'ok', run: async () => {} });
++
++	const first = await queue.close(100);
++	const second = await queue.close(100);
++	assert.deepEqual(first, { settled: true, running: 0, cancelledQueued: 0, completed: 1, failed: 0 });
++	assert.deepEqual(second, first, '重复 close 幂等，不重复结算');
++	await assert.rejects(queue.submit({ name: 'late', run: async () => {} }), (error) => error.code === 'aborted');
++});
++
++test('关闭时区分排队任务、运行任务与已结束任务；abort 不等于任务已退出', async () => {
++	const queue = new InMemoryTaskQueue({ concurrency: 1 });
++	queue.start();
++	const seen = [];
++
++	const running = queue.submit({
++		name: 'running',
++		run: (signal) =>
++			new Promise((resolve) => {
++				seen.push('start');
++				signal.addEventListener('abort', () => {
++					seen.push('abort');
++					/* 收到 abort 后仍在收尾：abort 发出不等于任务已经退出。 */
++					setTimeout(resolve, 30);
++				});
++			})
++	});
++	const queuedOutcome = queue.submit({ name: 'queued', run: async () => seen.push('queued-ran') }).then(
++		() => null,
++		(error) => error
++	);
++	await new Promise((resolve) => setImmediate(resolve));
++	assert.deepEqual(queue.stats(), { queued: 1, running: 1, completed: 0, failed: 0 });
++
++	const closePromise = queue.close(200);
++	await new Promise((resolve) => setTimeout(resolve, 10));
++	assert.equal(queue.stats().running, 1, '已发 abort 但任务尚未退出，仍必须计为 running');
++	const queuedError = await queuedOutcome;
++	assert.equal(queuedError.code, 'aborted', '排队任务应被拒绝且从未启动');
++	const report = await closePromise;
++
++	assert.deepEqual(seen, ['start', 'abort'], '排队任务不得在关闭时启动');
++	assert.deepEqual(report, { settled: true, running: 0, cancelledQueued: 1, completed: 1, failed: 0 });
++	await running;
++});
++
++test('任务忽略 AbortSignal 超过关闭超时：settled=false，不把 abort 当成已退出', async () => {
++	const queue = new InMemoryTaskQueue({ concurrency: 1 });
++	queue.start();
++	let release;
++	let signalSeen;
++	const task = queue.submit({
++		name: 'stuck',
++		run: (signal) => {
++			signalSeen = signal;
++			return new Promise((resolve) => {
++				release = resolve;
++			});
++		}
++	});
++	await new Promise((resolve) => setImmediate(resolve));
++
++	const started = Date.now();
++	const first = await queue.close(30);
++	const elapsed = Date.now() - started;
++	assert.equal(signalSeen.aborted, true, 'abort 信号已发出');
++	assert.ok(elapsed >= 25, `必须真的等到关闭超时，实际 ${elapsed}ms`);
++	assert.deepEqual(first, { settled: false, running: 1, cancelledQueued: 0, completed: 0, failed: 0 });
++	assert.deepEqual(queue.stats(), { queued: 0, running: 1, completed: 0, failed: 0 });
++
++	release();
+ 	await task;
++	assert.deepEqual(queue.stats(), { queued: 0, running: 0, completed: 1, failed: 0 });
++	const second = await queue.close(30);
++	assert.deepEqual(second, { settled: true, running: 0, cancelledQueued: 0, completed: 1, failed: 0 });
++});
++
++test('运行时 stop 遇到不响应 abort 的任务：settled=false、runningTasks=1，重试确认后才成功', async () => {
++	const queue = new InMemoryTaskQueue({ concurrency: 1 });
++	const loom = createLoomNext(config({ queue: { concurrency: 1, drainTimeoutMs: 20 } }), {
++		logger: silentLogger,
++		clock: fixedClock(1000),
++		queue
++	});
++	loom.runtime.start();
++
++	let release;
++	const task = queue.submit({
++		name: 'stubborn',
++		run: () => new Promise((resolve) => { release = resolve; })
++	});
++	await new Promise((resolve) => setImmediate(resolve));
++
++	const first = await loom.runtime.stop('test');
++	assert.equal(first.drained, false);
++	assert.equal(first.settled, false, '仍有任务运行时不得报告关闭成功');
++	assert.equal(first.runningTasks, 1);
++	assert.deepEqual(first.errors, []);
++	assert.equal(loom.runtime.state, 'stopped');
++
++	release();
++	await task;
++	const second = await loom.runtime.stop('retry');
++	assert.equal(second.drained, false, 'drained 保留首次自然收尾超时的语义');
++	assert.equal(second.settled, true);
++	assert.equal(second.runningTasks, 0);
++	assert.deepEqual(second.errors, []);
++	await loom.dispose();
++});
++
++test('超时后资源不得提前关闭；任务真正退出后重试 dispose 才关闭 SQLite 连接', async () => {
++	const { dir, path } = tempReadonlyDb();
++	const capture = captureLogger();
++	const queue = new InMemoryTaskQueue({ concurrency: 1 });
++	const loom = createLoomNext(
++		config({
++			storage: { mode: 'sqlite-readonly', path },
++			queue: { concurrency: 1, drainTimeoutMs: 25 }
++		}),
++		{ logger: capture.logger, clock: fixedClock(1000), queue }
++	);
++	let release;
++	let readValue = -1;
++	let task;
++	try {
++		loom.runtime.start();
++		task = queue.submit({
++			name: 'uses-db',
++			run: () =>
++				new Promise((resolve, reject) => {
++					release = () => {
++						try {
++							readValue = loom.connection.db.prepare('SELECT v FROM note').get().v;
++							resolve();
++						} catch (error) {
++							reject(error);
++						}
++					};
++				})
++		});
++		await new Promise((resolve) => setImmediate(resolve));
++		await loom.dispose();
++
++		assert.equal(loom.connection.db.isOpen, true, '仍有任务运行，SQLite 连接不得提前关闭');
++		const incomplete = capture.entries.filter((entry) => entry.event === 'runtime.dispose.incomplete');
++		assert.equal(incomplete.length, 1, '不完整关闭必须显式记录');
++		assert.equal(incomplete[0].fields.settled, false);
++		assert.equal(incomplete[0].fields.connectionClosed, false);
++
++		release();
++		await task;
++		assert.equal(readValue, 7, '任务在资源保留期间仍能读取数据库');
++		assert.equal(loom.connection.db.isOpen, true, '任务退出后、重试 dispose 前连接仍保持打开');
++
++		await loom.dispose();
++		assert.equal(loom.connection.db.isOpen, false, '确认任务退出后重试 dispose 才关闭连接');
++	} finally {
++		if (release) {
++			release();
++			await task.catch(() => {});
++		}
++		if (loom.connection !== null && loom.connection.db.isOpen) {
++			try {
++				loom.connection.close();
++			} catch {
++				/* 清理临时库时忽略关闭失败。 */
++			}
++		}
++		rmSync(dir, { recursive: true, force: true });
++	}
++});
++
++test('所有任务退出后按顺序关闭资源：先等任务结束，再关闭连接', async () => {
++	const { dir, path } = tempReadonlyDb();
++	const queue = new InMemoryTaskQueue({ concurrency: 1 });
++	const loom = createLoomNext(
++		config({
++			storage: { mode: 'sqlite-readonly', path },
++			queue: { concurrency: 1, drainTimeoutMs: 200 }
++		}),
++		{ logger: silentLogger, clock: fixedClock(1000), queue }
++	);
++	let readValue = -1;
++	try {
++		loom.runtime.start();
++		const task = queue.submit({
++			name: 'reader',
++			run: async () => {
++				await new Promise((resolve) => setTimeout(resolve, 20));
++				readValue = loom.connection.db.prepare('SELECT v FROM note').get().v;
++			}
++		});
++		const disposing = loom.dispose();
++		await task;
++		await disposing;
++		assert.equal(readValue, 7, '任务必须在连接关闭前完成读取');
++		assert.equal(loom.connection.db.isOpen, false, '任务退出后才关闭连接');
++	} finally {
++		if (loom.connection !== null && loom.connection.db.isOpen) {
++			try {
++				loom.connection.close();
++			} catch {
++				/* 清理临时库时忽略关闭失败。 */
++			}
++		}
++		rmSync(dir, { recursive: true, force: true });
++	}
++});
++
++test('重复 dispose 幂等：停止后再次 dispose 不报错、不重置状态', async () => {
++	const loom = createLoomNext(config(), { logger: silentLogger, clock: fixedClock(1000) });
++	loom.runtime.start();
++	await loom.dispose();
++	await loom.dispose();
++	assert.equal(loom.runtime.state, 'stopped');
++	const report = await loom.runtime.stop('again');
++	assert.equal(report.settled, true);
++	assert.deepEqual(report.errors, []);
+ });
+diff --git a/next-src-6d11c44/test/ports.test.mjs b/next-src-6d11c44/test/ports.test.mjs
+index 2234cc1..ee6e2b4 100644
+--- a/next-src-6d11c44/test/ports.test.mjs
++++ b/next-src-6d11c44/test/ports.test.mjs
+@@ -3,18 +3,25 @@ import assert from 'node:assert/strict';
+ import {
+ 	recordTurn,
+ 	createRecallService,
++	createLoomNext,
++	defaultLoomConfig,
++	silentLogger,
+ 	RECALL_PIPELINE_TODO,
+ 	fixedClock,
+-	staticAuthorizer,
+ 	toIdentityId,
+ 	toSessionId,
+ 	mayRead,
+ 	mayWrite,
+ 	assertMayRead,
++	isTrustedScope,
++	refusingAuthorizer,
++	refusingSessionOwnership,
+ 	Unauthorized,
+ 	NotImplementedYet,
+ 	Unavailable
+ } from '../dist/index.js';
++import { contextAuthorizer, staticAuthorizer } from '../dist/application/ports/authorizer.js';
++import * as publicApi from '../dist/index.js';
+ import { InMemoryAudit } from '../dist/infrastructure/logging/in-memory-audit.js';
+ import { UnconfiguredEmbedding } from '../dist/infrastructure/embedding/unconfigured.js';
+ import { UnconfiguredLanguageModel } from '../dist/infrastructure/llm/unconfigured.js';
+@@ -23,8 +30,27 @@ import { UnimplementedMemoryRepository, UnimplementedRanker } from '../dist/infr
+ const ALICE = toIdentityId('alice');
+ const BOB = toIdentityId('bob');
+ const SESSION = toSessionId('s1');
++const BOB_SESSION = toSessionId('s2');
+ 
+-const scopeOf = (identityId, isMaster = false) => ({ identityId, sessionId: SESSION, isMaster, source: 'test:static' });
++/**
++ * 测试用可信 scope：必须经 `Authorizer` 签发（`issueAccessScope` 不从公开入口导出）。
++ * 普通对象字面量不会被 `isTrustedScope` 认可。
++ */
++const scopeOf = (identityId, isMaster = false, sessionId = SESSION) =>
++	contextAuthorizer().resolve({ subject: identityId, sessionId, isMaster, source: 'test:static' });
++
++function fakeOwnership(owners = {}) {
++	const calls = [];
++	return {
++		calls,
++		async ownerOf(sessionId) {
++			calls.push(sessionId);
++			const value = owners[sessionId];
++			if (value instanceof Error) throw value;
++			return value ?? null;
++		}
++	};
++}
+ 
+ function fakeRepository() {
+ 	const appended = [];
+@@ -64,16 +90,30 @@ const turn = (identityId, overrides = {}) => ({
+ 	...overrides
+ });
+ 
++/** recordTurn 的默认依赖：scope=Alice、owner(s1)=Alice。用 overrides 替换任意项。 */
++function recordDeps(overrides = {}) {
++	const repository = overrides.repository ?? fakeRepository();
++	return {
++		repository,
++		ownership: overrides.ownership ?? fakeOwnership({ s1: ALICE }),
++		audit: overrides.audit ?? new InMemoryAudit(),
++		clock: overrides.clock ?? fixedClock(1),
++		scope: overrides.scope ?? scopeOf(ALICE)
++	};
++}
++
+ test('recordTurn：写入 + 审计，走的是注入的仓储', async () => {
+ 	const repository = fakeRepository();
+ 	const audit = new InMemoryAudit();
++	const ownership = fakeOwnership({ s1: ALICE });
+ 	const result = await recordTurn(
+-		{ repository, audit, clock: fixedClock(2000), scope: scopeOf(ALICE) },
++		{ repository, ownership, audit, clock: fixedClock(2000), scope: scopeOf(ALICE) },
+ 		turn(ALICE)
+ 	);
+ 
+ 	assert.equal(result.storedAt, 4242);
+ 	assert.equal(repository.appended.length, 1);
++	assert.deepEqual(ownership.calls, [SESSION], '写入前必须查一次会话归属');
+ 	const entries = audit.snapshot();
+ 	assert.equal(entries.length, 1);
+ 	assert.equal(entries[0].action, 'turn.record');
+@@ -85,7 +125,7 @@ test('recordTurn：写入 + 审计，走的是注入的仓储', async () => {
+ test('recordTurn：跨身份写入被拒绝，且仓储一次都没被调用', async () => {
+ 	const repository = fakeRepository();
+ 	await assert.rejects(
+-		recordTurn({ repository, audit: new InMemoryAudit(), clock: fixedClock(1), scope: scopeOf(ALICE) }, turn(BOB)),
++		recordTurn(recordDeps({ repository }), turn(BOB)),
+ 		(error) => error instanceof Unauthorized && error.code === 'unauthorized'
+ 	);
+ 	assert.equal(repository.appended.length, 0);
+@@ -94,7 +134,7 @@ test('recordTurn：跨身份写入被拒绝，且仓储一次都没被调用', a
+ test('recordTurn：master 也不能以他人名义写入（写权限不随 master 放宽）', async () => {
+ 	const repository = fakeRepository();
+ 	await assert.rejects(
+-		recordTurn({ repository, audit: new InMemoryAudit(), clock: fixedClock(1), scope: scopeOf(ALICE, true) }, turn(BOB)),
++		recordTurn(recordDeps({ repository, scope: scopeOf(ALICE, true) }), turn(BOB)),
+ 		(error) => error.code === 'unauthorized'
+ 	);
+ 	assert.equal(repository.appended.length, 0);
+@@ -103,11 +143,11 @@ test('recordTurn：master 也不能以他人名义写入（写权限不随 maste
+ test('recordTurn：形状非法的 seq / turn 抛 data-corruption，而不是写进库', async () => {
+ 	const repository = fakeRepository();
+ 	await assert.rejects(
+-		recordTurn({ repository, audit: new InMemoryAudit(), clock: fixedClock(1), scope: scopeOf(ALICE) }, turn(ALICE, { seq: -1 })),
++		recordTurn(recordDeps({ repository }), turn(ALICE, { seq: -1 })),
+ 		(error) => error.code === 'data-corruption'
+ 	);
+ 	await assert.rejects(
+-		recordTurn({ repository, audit: new InMemoryAudit(), clock: fixedClock(1), scope: scopeOf(ALICE) }, turn(ALICE, { turn: 1.5 })),
++		recordTurn(recordDeps({ repository }), turn(ALICE, { turn: 1.5 })),
+ 		(error) => error.code === 'data-corruption'
+ 	);
+ 	assert.equal(repository.appended.length, 0);
+@@ -180,3 +220,405 @@ test('staticAuthorizer 只用于测试：它不能凭空放宽写权限', () =>
+ 	assert.equal(resolved.identityId, ALICE, '建造时给什么就是什么，不被入参影响（生产实现另论）');
+ 	assert.equal(mayWrite(resolved, BOB), false);
+ });
++
++// ---------------------------------------------------------------------------
++// P0-A1：可信授权与会话写入边界
++// ---------------------------------------------------------------------------
++
++test('P0-A1：Alice 写自己的 session 允许（scope / turn / session / owner 全部一致）', async () => {
++	const repository = fakeRepository();
++	const audit = new InMemoryAudit();
++	const ownership = fakeOwnership({ s1: ALICE });
++	const result = await recordTurn(
++		{ repository, ownership, audit, clock: fixedClock(2000), scope: scopeOf(ALICE) },
++		turn(ALICE)
++	);
++	assert.equal(result.storedAt, 4242);
++	assert.equal(repository.appended.length, 1);
++	assert.deepEqual(ownership.calls, [SESSION], '必须通过 SessionOwnership 确认一次归属');
++	assert.equal(audit.snapshot().at(-1).outcome, 'ok');
++});
++
++test('P0-A1：Alice 写 Bob 的 session 被拒绝（owner 查询结果为 Bob）', async () => {
++	const repository = fakeRepository();
++	const audit = new InMemoryAudit();
++	const ownership = fakeOwnership({ s2: BOB });
++	await assert.rejects(
++		recordTurn(
++			{ repository, ownership, audit, clock: fixedClock(1), scope: scopeOf(ALICE, false, BOB_SESSION) },
++			turn(ALICE, { sessionId: BOB_SESSION })
++		),
++		(error) => error instanceof Unauthorized && error.code === 'unauthorized'
++	);
++	assert.equal(repository.appended.length, 0, '仓储不得被调用');
++	assert.deepEqual(ownership.calls, [BOB_SESSION], '必须真的查过 owner');
++	assert.equal(audit.snapshot()[0].outcome, 'denied');
++});
++
++test('P0-A1：scope session 与目标 session 不一致被拒绝（且不触发 owner 查询）', async () => {
++	const repository = fakeRepository();
++	const ownership = fakeOwnership({ s1: ALICE, s2: ALICE });
++	await assert.rejects(
++		recordTurn(
++			{ repository, ownership, audit: new InMemoryAudit(), clock: fixedClock(1), scope: scopeOf(ALICE, false, SESSION) },
++			turn(ALICE, { sessionId: BOB_SESSION })
++		),
++		(error) => error.code === 'unauthorized'
++	);
++	assert.equal(repository.appended.length, 0);
++	assert.equal(ownership.calls.length, 0, 'session 对不上时不该继续查 owner');
++});
++
++test('P0-A1：session 不存在被拒绝（ownerOf 返回 null）', async () => {
++	const repository = fakeRepository();
++	await assert.rejects(
++		recordTurn(
++			{ repository, ownership: fakeOwnership({}), audit: new InMemoryAudit(), clock: fixedClock(1), scope: scopeOf(ALICE) },
++			turn(ALICE)
++		),
++		(error) => error.code === 'unauthorized'
++	);
++	assert.equal(repository.appended.length, 0);
++});
++
++test('P0-A1：owner 查询抛错时 fail-closed 拒绝写入', async () => {
++	const repository = fakeRepository();
++	const audit = new InMemoryAudit();
++	const ownership = {
++		async ownerOf() {
++			throw new Error('ownership store down');
++		}
++	};
++	await assert.rejects(
++		recordTurn({ repository, ownership, audit, clock: fixedClock(1), scope: scopeOf(ALICE) }, turn(ALICE)),
++		(error) => error instanceof Unauthorized && error.code === 'unauthorized'
++	);
++	assert.equal(repository.appended.length, 0);
++	assert.equal(audit.snapshot()[0].outcome, 'denied');
++	assert.match(audit.snapshot()[0].detail.reason, /^ownership-query-failed/);
++});
++
++test('P0-A1：普通调用方伪造 AccessScope 被拒绝（字面量与展开副本都不被信任）', async () => {
++	const forged = { identityId: ALICE, sessionId: SESSION, isMaster: false, source: 'caller:forged' };
++	assert.equal(isTrustedScope(forged), false);
++	assert.equal(isTrustedScope({ ...scopeOf(ALICE) }), false, '展开副本不是签发的同一个对象');
++	assert.equal(mayWrite(forged, ALICE), false);
++	assert.equal(mayRead(forged, ALICE), false);
++
++	const repository = fakeRepository();
++	const ownership = fakeOwnership({ s1: ALICE });
++	const audit = new InMemoryAudit();
++	await assert.rejects(
++		recordTurn({ repository, ownership, audit, clock: fixedClock(1), scope: forged }, turn(ALICE)),
++		(error) => error instanceof Unauthorized && error.code === 'unauthorized'
++	);
++	assert.equal(repository.appended.length, 0);
++	assert.equal(ownership.calls.length, 0, '不可信 scope 不得触发任何下游查询');
++	assert.equal(audit.snapshot()[0].outcome, 'denied');
++	assert.equal(audit.snapshot()[0].detail.reason, 'untrusted-scope');
++});
++
++test('P0-A1：工具参数自称 Master 不能获得额外权限', async () => {
++	// 调用参数里夹带的伪造字段不在 HostAuthContext 里，Authorizer 只认宿主上下文的 isMaster
++	const context = {
++		subject: 'alice',
++		sessionId: 's1',
++		isMaster: false,
++		source: 'host:agent',
++		args: { isMaster: true, identityId: 'bob' },
++		arguments: { isMaster: true }
++	};
++	const scope = contextAuthorizer().resolve(context);
++	assert.equal(scope.isMaster, false, '调用参数里的 isMaster 被忽略');
++	assert.equal(mayRead(scope, BOB), false);
++	assert.equal(mayWrite(scope, BOB), false);
++	assert.equal(Object.isFrozen(scope), true, '签发后的 scope 必须冻结，事后改不了');
++
++	const repository = fakeRepository();
++	await assert.rejects(
++		recordTurn(recordDeps({ repository, scope: scopeOf(ALICE, true) }), turn(BOB)),
++		(error) => error.code === 'unauthorized'
++	);
++	assert.equal(repository.appended.length, 0, '即使真拿到 master scope，写他人身份也不允许');
++});
++
++test('P0-A1：宿主没有提供可信主体时拒绝签发 scope', () => {
++	const authorizer = contextAuthorizer();
++	for (const subject of ['', '   ']) {
++		assert.throws(
++			() => authorizer.resolve({ subject, sessionId: 's1', isMaster: true, source: 'host:agent' }),
++			(error) => error instanceof Unauthorized && error.code === 'unauthorized'
++		);
++	}
++	// 默认装配的 authorizer 永远拒绝（本批没有宿主认证接线）
++	assert.throws(
++		() => refusingAuthorizer('no-host-auth').resolve({ subject: 'alice', sessionId: 's1', isMaster: true, source: 'host' }),
++		(error) => error.code === 'unauthorized'
++	);
++});
++
++test('P0-A1：scope 缺少 session 时拒绝写入', async () => {
++	const repository = fakeRepository();
++	const ownership = fakeOwnership({ s1: ALICE });
++	const audit = new InMemoryAudit();
++	const scope = scopeOf(ALICE, false, null);
++	assert.equal(scope.sessionId, null);
++	await assert.rejects(
++		recordTurn({ repository, ownership, audit, clock: fixedClock(1), scope }, turn(ALICE)),
++		(error) => error.code === 'unauthorized'
++	);
++	assert.equal(repository.appended.length, 0);
++	assert.equal(ownership.calls.length, 0);
++	assert.equal(audit.snapshot()[0].detail.reason, 'missing-session');
++});
++
++test('P0-A1：授权主体与 RawTurn.identityId 不一致时拒绝并审计', async () => {
++	const repository = fakeRepository();
++	const audit = new InMemoryAudit();
++	await assert.rejects(
++		recordTurn({ repository, ownership: fakeOwnership({ s1: ALICE }), audit, clock: fixedClock(1), scope: scopeOf(ALICE) }, turn(BOB)),
++		(error) => error.code === 'unauthorized'
++	);
++	assert.equal(repository.appended.length, 0);
++	assert.equal(audit.snapshot()[0].outcome, 'denied');
++	assert.equal(audit.snapshot()[0].detail.reason, 'identity-mismatch');
++});
++
++test('P0-A1：任意安全校验失败，仓储 appendTurn 调用次数必须为 0', async () => {
++	const cases = [
++		['untrusted-scope', { scope: { identityId: ALICE, sessionId: SESSION, isMaster: true, source: 'forged' } }, turn(ALICE)],
++		['missing-session', { scope: scopeOf(ALICE, false, null) }, turn(ALICE)],
++		['session-mismatch', { scope: scopeOf(ALICE, false, SESSION) }, turn(ALICE, { sessionId: BOB_SESSION })],
++		['identity-mismatch', { scope: scopeOf(ALICE) }, turn(BOB)],
++		['master-other-identity', { scope: scopeOf(ALICE, true) }, turn(BOB)],
++		['session-not-found', { ownership: fakeOwnership({}) }, turn(ALICE)],
++		[
++			'session-owner-mismatch',
++			{ scope: scopeOf(ALICE, false, BOB_SESSION), ownership: fakeOwnership({ s2: BOB }) },
++			turn(ALICE, { sessionId: BOB_SESSION })
++		],
++		[
++			'ownership-query-failed',
++			{ ownership: { async ownerOf() { throw new Error('boom'); } } },
++			turn(ALICE)
++		]
++	];
++	for (const [label, overrides, t] of cases) {
++		const repository = fakeRepository();
++		await assert.rejects(
++			recordTurn(recordDeps({ repository, ...overrides }), t),
++			(error) => error.code === 'unauthorized',
++			`${label}: 应当被拒绝`
++		);
++		assert.equal(repository.appended.length, 0, `${label}: 仓储调用次数必须为 0`);
++	}
++});
++
++test('P0-A1：授权拒绝写入审计（含主体/时间/原因），且审计细节不含 owner 身份', async () => {
++	const audit = new InMemoryAudit();
++	const repository = fakeRepository();
++	const ownership = fakeOwnership({ s2: BOB });
++	await assert.rejects(
++		recordTurn(
++			{ repository, ownership, audit, clock: fixedClock(2026), scope: scopeOf(ALICE, false, BOB_SESSION) },
++			turn(ALICE, { sessionId: BOB_SESSION })
++		),
++		(error) => error.code === 'unauthorized'
++	);
++	const entries = audit.snapshot();
++	assert.equal(entries.length, 1, '拒绝必须有且只有一条审计');
++	assert.equal(entries[0].action, 'turn.record');
++	assert.equal(entries[0].outcome, 'denied');
++	assert.equal(entries[0].actor, ALICE);
++	assert.equal(entries[0].at, 2026);
++	assert.equal(entries[0].detail.reason, 'session-owner-mismatch');
++	assert.equal(JSON.stringify(entries[0]).includes('bob'), false, '审计细节不得写入 owner 身份');
++});
++
++test('P0-A1：会话不存在与归属不符返回相同错误，不泄露他人身份是否存在', async () => {
++	const scenario = (ownership) =>
++		recordTurn(
++			{
++				repository: fakeRepository(),
++				ownership,
++				audit: new InMemoryAudit(),
++				clock: fixedClock(1),
++				scope: scopeOf(ALICE, false, BOB_SESSION)
++			},
++			turn(ALICE, { sessionId: BOB_SESSION })
++		);
++
++	const missing = await scenario(fakeOwnership({})).then(
++		() => assert.fail('应当被拒绝'),
++		(error) => error
++	);
++	const otherOwner = await scenario(fakeOwnership({ s2: BOB })).then(
++		() => assert.fail('应当被拒绝'),
++		(error) => error
++	);
++
++	assert.equal(missing.code, 'unauthorized');
++	assert.equal(otherOwner.code, 'unauthorized');
++	assert.equal(missing.message, otherOwner.message, '两种拒绝必须同一文案，避免探测');
++	assert.deepEqual(missing.details, otherOwner.details);
++	assert.equal(JSON.stringify(missing).includes('bob'), false);
++	assert.equal(JSON.stringify(otherOwner).includes('bob'), false);
++});
++
++test('P0-A1：默认装配的 sessionOwnership 与 authorizer 都是拒绝实现（fail closed）', async () => {
++	const loom = createLoomNext(defaultLoomConfig(), { logger: silentLogger });
++	try {
++		await assert.rejects(
++			loom.services.sessionOwnership.ownerOf(SESSION),
++			(error) => error instanceof Unauthorized && error.code === 'unauthorized'
++		);
++		assert.throws(
++			() =>
++				loom.services.authorizer.resolve({
++					subject: 'alice',
++					sessionId: 's1',
++					isMaster: false,
++					source: 'host:agent'
++				}),
++			(error) => error.code === 'unauthorized'
++		);
++	} finally {
++		await loom.dispose();
++	}
++	await assert.rejects(
++		refusingSessionOwnership('not-wired').ownerOf(SESSION),
++		(error) => error.code === 'unauthorized'
++	);
++});
++
++// ---------------------------------------------------------------------------
++// P0-A1 定向修订：威胁模型 / 审计失败 / 归属检查原子性
++// ---------------------------------------------------------------------------
++
++test('P0-A1 修订：公开入口不导出 scope 签发能力；staticAuthorizer 只接受已签发 scope', async () => {
++	const publicNames = Object.keys(publicApi);
++	for (const hidden of ['issueAccessScope', 'contextAuthorizer', 'staticAuthorizer']) {
++		assert.equal(publicNames.includes(hidden), false, `公开入口不得导出 ${hidden}`);
++	}
++	assert.equal(typeof publicApi.isTrustedScope, 'function', '判定函数属于公开 API');
++	assert.equal(typeof publicApi.refusingAuthorizer, 'function', '默认拒绝实现属于公开 API');
++
++	// staticAuthorizer 不能把伪造字面量"洗"成可信 scope
++	assert.throws(
++		() => staticAuthorizer({ identityId: ALICE, sessionId: SESSION, isMaster: true, source: 'forged' }),
++		(error) => error instanceof Unauthorized && error.code === 'unauthorized'
++	);
++
++	// 默认装配只可能是 refusingAuthorizer：不导入 context/static 签发路径
++	const loom = createLoomNext(defaultLoomConfig(), { logger: silentLogger });
++	try {
++		assert.throws(
++			() =>
++				loom.services.authorizer.resolve({
++					subject: 'alice',
++					sessionId: 's1',
++					isMaster: true,
++					source: 'host:agent'
++				}),
++			(error) => error instanceof Unauthorized && error.code === 'unauthorized'
++		);
++	} finally {
++		await loom.dispose();
++	}
++});
++
++test('P0-A1 修订：拒绝审计失败时仍抛统一的 Unauthorized，且审计失败可见（不掩盖拒绝）', async () => {
++	const repository = fakeRepository();
++	const ownership = fakeOwnership({ s2: BOB });
++	const auditError = new Error('audit sink down');
++	const audit = {
++		record() {
++			throw auditError;
++		}
++	};
++	const denial = await recordTurn(
++		{ repository, ownership, audit, clock: fixedClock(1), scope: scopeOf(ALICE, false, BOB_SESSION) },
++		turn(ALICE, { sessionId: BOB_SESSION })
++	).then(
++		() => assert.fail('应当被拒绝'),
++		(error) => error
++	);
++
++	assert.equal(denial instanceof Unauthorized, true, '不得被审计异常掩盖成普通 Error');
++	assert.equal(denial.code, 'unauthorized');
++	assert.equal(denial.message, '没有写入该会话的权限', '与正常拒绝同一文案');
++	assert.equal(denial.details.sessionId, BOB_SESSION);
++	assert.equal(denial.details.auditFailed, true, '审计失败必须对调用方可见');
++	assert.equal(denial.details.reason, undefined, '对外错误不得带内部拒绝原因');
++	assert.equal(denial.cause, auditError, '原始审计异常挂在 cause 上，不被吞掉');
++	assert.equal(repository.appended.length, 0, '拒绝仍然不得写入');
++	assert.deepEqual(ownership.calls, [BOB_SESSION], 'owner 查询仍然发生');
++});
++
++test('P0-A1 修订：写入已提交后审计失败——数据已写入，错误标出 written/storedAt', async () => {
++	const repository = fakeRepository();
++	const auditError = new Error('audit sink down');
++	const audit = {
++		record() {
++			throw auditError;
++		}
++	};
++	const failure = await recordTurn(
++		{ repository, ownership: fakeOwnership({ s1: ALICE }), audit, clock: fixedClock(1), scope: scopeOf(ALICE) },
++		turn(ALICE)
++	).then(
++		() => assert.fail('应当抛出审计失败'),
++		(error) => error
++	);
++
++	assert.equal(failure instanceof Unavailable, true, '审计失败按 Unavailable 上报');
++	assert.equal(failure.code, 'unavailable');
++	assert.equal(failure.details.sessionId, SESSION);
++	assert.equal(failure.details.written, true, '必须明确告知数据已提交');
++	assert.equal(failure.details.storedAt, 4242);
++	assert.equal(failure.cause, auditError);
++	assert.equal(repository.appended.length, 1, '审计失败前 appendTurn 已经发生');
++});
++
++test('P0-A1 修订：写入后审计失败若直接重试会重复写入（当前契约无幂等键）', async () => {
++	const repository = fakeRepository();
++	let failAudit = true;
++	const audit = {
++		record() {
++			if (failAudit) throw new Error('audit sink down');
++		}
++	};
++	const deps = {
++		repository,
++		ownership: fakeOwnership({ s1: ALICE }),
++		audit,
++		clock: fixedClock(1),
++		scope: scopeOf(ALICE)
++	};
++
++	await assert.rejects(recordTurn(deps, turn(ALICE)), (error) => error.code === 'unavailable');
++	assert.equal(repository.appended.length, 1, '第一次调用已经写入');
++
++	failAudit = false;
++	await recordTurn(deps, turn(ALICE));
++	assert.equal(repository.appended.length, 2, '同一 turn 被追加两次：需仓储幂等/事务前置条件，本批未解决');
++});
++
++test('P0-A1 修订：ownerOf 与 appendTurn 之间非原子——归属在检查后翻转仍会写入（已知缺口）', async () => {
++	const repository = fakeRepository();
++	let currentOwner = ALICE;
++	const ownership = {
++		async ownerOf() {
++			const seen = currentOwner;
++			// 模拟检查返回之后、appendTurn 之前会话被改绑（旧版 store.ts:628 支持 rebind）
++			currentOwner = BOB;
++			return seen;
++		}
++	};
++	await recordTurn(
++		{ repository, ownership, audit: new InMemoryAudit(), clock: fixedClock(1), scope: scopeOf(ALICE) },
++		turn(ALICE)
++	);
++	assert.equal(currentOwner, BOB);
++	assert.equal(repository.appended.length, 1, '当前契约无法阻止：appendTurn 不带 expected owner / 事务');
++});
+diff --git a/next-src-6d11c44/test/sqlite.test.mjs b/next-src-6d11c44/test/sqlite.test.mjs
+index dc386ec..762a656 100644
+--- a/next-src-6d11c44/test/sqlite.test.mjs
++++ b/next-src-6d11c44/test/sqlite.test.mjs
+@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+ import { tmpdir } from 'node:os';
+ import { join } from 'node:path';
+ import { DatabaseSync } from 'node:sqlite';
+-import { openExistingDatabase } from '../dist/infrastructure/sqlite/connection.js';
++import { openExistingDatabase } from '../dist/infrastructure/storage/connection.js';
+ 
+ /** 造一个只含 user_version 的临时库，模拟"用户已有的旧库"。 */
+ function makeDatabase(dir, version) {
+diff --git a/next-src-6d11c44/tools/architecture.mjs b/next-src-6d11c44/tools/architecture.mjs
+index 860e497..c970ab9 100644
+--- a/next-src-6d11c44/tools/architecture.mjs
++++ b/next-src-6d11c44/tools/architecture.mjs
+@@ -6,12 +6,15 @@
+  * 新骨架是真 ESM，因此可以把"谁能依赖谁"写成机器可判的规则。
+  *
+  * 规则：
+- *   R1 依赖只向下：domain ← application ← infrastructure ← composition ← host
++ *   R1 依赖只向下：domain ← application ← infrastructure ← surface ← composition ← host
++ *      （entry = src/index.ts，只是公开导出面，不承载逻辑）
+  *   R2 domain 不得依赖 node: 与任何外部包（纯业务）
+  *   R3 application 不得依赖 node: / 外部包（除了 type-only 的宿主类型——本批没有）
+- *   R4 infrastructure 不得依赖 host
++ *   R4 infrastructure 不得依赖 surface / host
+  *   R5 无循环依赖
+- *   R6 只有 composition 可以同时见到三层
++ *   R6 只有 composition 可以同时见到四层（application / infrastructure / domain / surface）
++ *   R7 只有 infrastructure/storage 可以 import `node:sqlite`（SQL 出口唯一）
++ *   R8 只有 composition/config.ts 可以 import 配置 schema 库（配置 schema 集中）
+  *
+  * 用法：node next/tools/architecture.mjs
+  * 也可作为模块导入：checkArchitecture(rootDir) → { ok, errors, edges }
+@@ -20,7 +23,9 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
+ import { dirname, join, relative, resolve } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ 
+-const LAYERS = ['domain', 'application', 'infrastructure', 'composition', 'host'];
++const LAYERS = ['domain', 'application', 'infrastructure', 'surface', 'composition', 'host'];
++const STORAGE_PREFIX = 'src/infrastructure/storage/';
++const CONFIG_SCHEMA_FILE = 'src/composition/config.ts';
+ 
+ /** 层号：越小越底层。同层内部允许互相依赖，跨层只允许依赖更小的层号。 */
+ function layerOf(relPath) {
+@@ -34,7 +39,7 @@ function layerOf(relPath) {
+ 	return 'entry';
+ }
+ 
+-const RANK = { domain: 0, application: 1, infrastructure: 2, composition: 3, host: 4, entry: 5 };
++const RANK = { domain: 0, application: 1, infrastructure: 2, surface: 3, composition: 4, host: 5, entry: 6 };
+ 
+ function walkTs(dir, out = []) {
+ 	for (const entry of readdirSync(dir)) {
+@@ -70,6 +75,13 @@ export function checkArchitecture(rootDir = join(dirname(fileURLToPath(import.me
+ 		const source = readFileSync(join(rootDir, file), 'utf8');
+ 		const fromLayer = layerOf(file);
+ 		for (const spec of specifiersOf(source)) {
++			/* R7 / R8：跨层资源集中点（外部模块也一并检查）。 */
++			if (spec === 'node:sqlite' && !file.startsWith(STORAGE_PREFIX)) {
++				errors.push(`R7 ${file}: 只有 ${STORAGE_PREFIX} 可以依赖 node:sqlite`);
++			}
++			if (spec === '@deepseek-ai/schemastery' && file !== CONFIG_SCHEMA_FILE) {
++				errors.push(`R8 ${file}: 配置 schema 只能在 ${CONFIG_SCHEMA_FILE} 定义（唯一来源）`);
++			}
+ 			if (!spec.startsWith('.')) {
+ 				/* R2 / R3：底层不得依赖运行时外部包。type-only 的宿主类型也一并禁止。 */
+ 				const isNode = spec.startsWith('node:');
+@@ -89,12 +101,15 @@ export function checkArchitecture(rootDir = join(dirname(fileURLToPath(import.me
+ 			if (RANK[toLayer] > RANK[fromLayer]) {
+ 				errors.push(`R1 ${file} (${fromLayer}) 依赖上层 ${relTarget} (${toLayer})`);
+ 			}
+-			if (fromLayer === 'infrastructure' && toLayer === 'host') {
+-				errors.push(`R4 ${file}: infrastructure 不得依赖 host`);
++			if (fromLayer === 'infrastructure' && (toLayer === 'surface' || toLayer === 'host')) {
++				errors.push(`R4 ${file}: infrastructure 不得依赖 ${toLayer}`);
+ 			}
+ 			if (fromLayer === 'application' && toLayer === 'infrastructure') {
+ 				errors.push(`R1 ${file}: application 不得直接依赖 infrastructure`);
+ 			}
++			if (fromLayer === 'surface' && toLayer === 'infrastructure') {
++				errors.push(`R1 ${file}: surface（工具/协议）不得直接依赖 infrastructure，只能经端口/用例`);
++			}
+ 		}
+ 	}
+ 

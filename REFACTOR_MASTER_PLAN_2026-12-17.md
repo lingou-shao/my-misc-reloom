@@ -1,0 +1,198 @@
+# 全插件重写 · 总计划（v1，2026-12-17）
+
+> 作用：本文件是「接下来做什么、按什么顺序、每一批怎么验收」的唯一入口。
+> 配套：`DECISION_REGISTER_2026-12-17.md`（统一决策表）、`P0_BEHAVIOR_SNAPSHOT_SPEC_2026-12-17.md`（P0 行为快照规格）。
+> 依据：`FULL_REWRITE_FEASIBILITY_AUDIT_2026-12-12.md`（下称「审计」）、`FULL_REWRITE_ENGINEERING_PRINCIPLES_2026-12-13.md`（下称「原则」）、`L0_SECURITY_REMEDIATION_DESIGN_2026-12-12_REV2_2.md`、`B1_PREFLIGHT_*.md`、P0-A1 / P0-B / P0-C 报告与证据归档。
+> 本轮只新增文档，不改代码、不改旧仓库、不改工作树。
+
+---
+
+## 0. 基线与命名
+
+| 项 | 值 |
+|---|---|
+| 旧版仓库 | `C:\Users\shaoz\Documents\GitHub\dsh-memory-loom`，分支 `feat/testmode-port-01`，内容提交 `6d11c44`（本地 HEAD `cbe5ab8` 仅追加 `next/` 骨架，`lib/`、`src/` 未改），`lib/index.js` sha256 `8deddd2b9cf6bc6bc0c436b977b4d9a509d4a77c7796bee3dad83ca4e66af462` |
+| 新版骨架 / 证据仓库 | `lingou-shao/my-misc-reloom`，源码快照 `next-src-6d11c44/` @ `98f1f1876091cb9ca16c358bdffa1cfdb6eef1fc`；`main` 上证据提交到 `87201a4a35722f0bd2c208576d4cceb4e7b11ede` |
+| 工作树 | `C:\Users\shaoz\Desktop\re-loom\_pkg-build\p0a1\next-src-6d11c44`；相对 `98f1f18` 累计 15 个已修改跟踪文件 + 未跟踪 `test/logging.test.mjs`；`package.json`、`node_modules/`、`dist/` 为本地测试环境项，不入 diff |
+| 源码纪律 | 未 commit / push / merge 源码；旧仓库与 `next/` 骨架不动；证据只经 GitHub Git Data API 归档到 `my-misc-reloom` |
+| 测试环境 | Node v22.23.4（默认 `node`）与 v24.22.1（`C:\Program Files\nodejs\node.exe`）；工作树内 `node tools/test.mjs`（先 build 再 `node:test`） |
+
+**命名说明（解决编号冲突）**
+
+- 阶段代号 `P0`–`P8` 沿用审计 §15。
+- 历史加固批次 `P0-A1`、`P0-B`、`P0-C` 沿用既有归档名；前缀 `P0-` 是历史命名，**不代表**审计的「P0 特征化」已经完成。
+- 新批次统一 `阶段-序号`：`P0-1`、`P0-2`、`P1-1`…；报告命名 `<批次>_<主题>_REPORT_<日期>.md`，diff 命名 `<批次>_BASELINE_BEFORE_<日期>.diff` / `<批次>_FINAL_DIFF_<日期>.diff`，未跟踪测试快照命名 `<批次>_BASELINE_<文件>_<日期>.mjs`（沿用 P0-C 归档格式）。
+
+---
+
+## 1. 当前状态（2026-12-17）
+
+### 1.1 已落地（本地工作树，未 push 源码）
+
+| 批次 | 内容 | 报告 | 归档 / 验证 |
+|---|---|---|---|
+| `P0-A1`（含定向修订） | 可信 `AccessScope` 品牌签发、`contextAuthorizer` 默认拒绝、`SessionOwnership` 检查、拒绝审计与 `withAuditCause` | `P0_A1_SECURITY_REPORT_2026-12-15.md`、`P0_A1_REVISION_REPORT_2026-12-15.md` | 当时 56/56 |
+| `P0-B` | `redactLogFields` 共享脱敏、宿主 logger 包装、队列 `onError` 不输出原文 | `P0_B_LOGGING_PRIVACY_REPORT_2026-12-16.md` | `my-misc-reloom` commit `ed77cc8`；当时 64/64 |
+| `P0-C` | `TaskQueue.close()` 返回 `QueueCloseReport`、超时不伪报 `settled`、未收尾不关 SQLite 并可重试；`SENSITIVE_LOG_KEYS` 内部化、错误 name/code 安全 token | `P0_C_LIFECYCLE_REPORT_2026-12-17.md` | `my-misc-reloom` commit `87201a4`；**73/73**（7 个测试文件，Node 22/24）；`build --check` 通过；architecture 32 文件 / 113 边 / 0 违规；回放 `REPLAY_IDENTICAL_TO_WORKTREE` |
+
+### 1.2 骨架现有能力
+
+- 真 ESM 分层 `domain ← application ← infrastructure ← composition ← host`，`tools/architecture.mjs` 机器检查 R1–R6。
+- `src/application/ports/`：10 个端口契约（`MemoryRepository`、`KeywordIndex`、`EmbeddingProvider`、`VectorIndex`、`LanguageModel`、`Ranker`、`TaskQueue`、`Clock`、`AuditSink`、`Authorizer`）外加 `logger` 适配接口。
+- 已实现：`recordTurn` 用例、`InMemoryTaskQueue`、`ConsoleLogger`/`InMemoryAudit`、只读 `sqlite/connection.ts`、`SystemClock`、`host/dsh/plugin.ts` 与 logger adapter。
+- 仅契约 / 占位抛错：`recall` 用例；仓储、关键词、向量、融合、检索编排、Embedding、LLM、工具注册均未实现（抛 `NotImplementedYet` / `Unavailable`）。
+
+### 1.3 尚未开始
+
+- P0 行为快照（金标准）及其 fixture、录制/回放工具。
+- P1 存储兼容层（只读打开 v1–v12、`MemoryRepository` 读取路径）。
+- P2 词法检索、P3 写入与整理、P4 渲染与预算、P5 归档与人设/身份、P6 工具与宿主、P8 v13 迁移与切换。
+- P7 向量通道：按 `R-01` 暂缓，不排期。
+- 生产接入前置条件（见 §6）。
+
+---
+
+## 2. 已锁定决策（摘要）
+
+完整表见 `DECISION_REGISTER_2026-12-17.md`（共 40 条：已定 3、部分已定 2、暂缓 4、待定 24、记录 6、已关闭 1）。
+
+| 编号 | 决策 | 日期 |
+|---|---|---|
+| `G-01` | 主线先做 **P0 行为快照**（`P0-1` 工具与 fixture → `P0-2` 金标准冻结与白名单）；P0 完成后再排后续 | 2026-12-17 |
+| `G-02` | **旧库写连接**：v13 迁移前一律只读；写连接只在 `P8` 迁移窗口按迁移流程短暂开放 | 2026-12-17 |
+| `A-01` | 同一 session **不允许换绑 identity**；改属只能经 merge 或显式迁移 | 2026-12-17 |
+| `R-01` | 向量 / Embedding 通道**整体暂缓**，P0–P6 不排期；只保留端口契约与 `UnconfiguredEmbedding` 失败行为 | 2026-12-17 |
+
+待定项里会卡住后续阶段的关键条目：`G-03`（快照白名单签认，卡 `P0-2`）、`S-04`（`eventBodyWeight` 生产值，卡 P2 等价）、`S-05`（42 个 `retrieval.*` 键）、`R-06`（工具命名）、`E-06`（Windows CI）。它们在对应批次开工前必须签字，不能用「默认值」冒充决定。
+
+---
+
+## 3. 阶段路线与门禁
+
+总原则：
+
+1. 前一阶段退出验收未通过，不进入下一阶段；不得以「先写实现、后补判据」跳过门禁（审计 §15 明言「没有 P0 快照之前不要动存储层」）。
+2. 除 `P8` 外，任何批次不得对旧库开写连接、不得执行 DDL 或迁移、不得改 `user_version`。
+3. 变化的是实现，契约与外部可观察输出以快照 + 决策（含白名单）为准；内部结构、文件、算法可自由替换。
+
+| 阶段 | 目标 | 前置 | 主要批次（建议） | 退出验收 | 本阶段禁止 |
+|---|---|---|---|---|---|
+| **P0 特征化（当前）** | 把旧版外部可观察行为固化为可重复金标准 | 无（旧版只读即可） | `P0-1` 工具/fixture/录制回放；`P0-2` 金标准冻结 + 白名单签认 | 见 `P0_BEHAVIOR_SNAPSHOT_SPEC_2026-12-17.md` §6：≥40 条工具输入覆盖 17 工具；两次录制字节一致；旧版自身 verify 0 差异；白名单有决定编号；证据归档 | 不改旧版 `src/`/`lib/`；不改 `next-src/src`；不写旧库 |
+| **P1 存储兼容层（只读）** | 新版能只读打开 v1–v12 并原样读 | `P0-2` 通过；`E-06` 若采纳则 CI 已加 Windows | `P1-1` 只读连接与版本闸门（v1–v12）；`P1-2` `MemoryRepository` 读取路径 | 同一库新旧读取行逐字段相同；快照中不涉及写入的用例（T1 读类、T2）通过；architecture 0 违规；双 Node 全绿 | 写连接、DDL、迁移、改 `user_version` |
+| **P2 词法检索移植** | 同分词器、同 bm25 权重 | P1 通过 | `P2-1` 分词器与版本；`P2-2` `KeywordIndex` + 检索打分 | 审计的 40 条查询排序完全一致、`minScore` 分档一致；快照 `memory_search`/`memory_expand` 逐字一致 | 不得「顺手优化」分词器或权重（分词器即数据格式）；不改 schema |
+| **P3 写入与整理移植** | 段/抽取/判定/置换链与整理用例 | P1、P2 通过；`PR-03`/`PR-04`（写入原子性/幂等）有方案；`S-09` 若涉及混合 session 需结论 | `P3-1` 写入路径与幂等/条件写；`P3-2` `consolidate` 等 | `d1*` / `archive-01` 全绿；DLQ 行为一致；快照写类用例在**新库/临时副本**上输出与副作用 dump 一致 | 写旧库（`G-02`）；旧库 schema 上做新语义写入 |
+| **P4 渲染与预算** | 八区预算渲染 | P2、P3 通过 | `P4-1` `render` 模块与预算装配 | 记忆块逐字文本与快照 T2 逐字节相同（含标点与空行）；提示词块（T5）逐字一致 | 改文案/分区顺序而不走白名单 |
+| **P5 归档与人设/身份** | ARC + persona + merge/erase | P3、P4 通过；`S-01`（墓碑）、`S-02`（S10）有结论 | `P5-1` ARC；`P5-2` 人设/身份/合并/删除 | `arc02` / `archive-01` / `b0a-*` 全绿；快照对应用例通过；`E-10` 等记录项有测试 | 在未签前假设有墓碑；宣称 `loom_docs` 已隔离 |
+| **P6 工具与宿主** | 17 工具 + 5 提示块 + 钩子 + 宿主接线 | P4、P5 通过；`R-06`、`R-07`、`A-02`、`A-03`、`PR-01` 有结论 | `P6-1` 17 工具与提示块；`P6-2` 宿主认证与转接 | 17 工具返回逐字一致（含 `toolPrefix` 改写）；快照 T1–T5 全部通过（白名单内差异除外）；默认拒绝仍成立 | 以工具参数作为授权主体；回落 master |
+| **P7 向量通道（可选）** | `vector` + 融合 | `R-01` 重新拍板后另立计划 | 不排期 | 若将来启用：off 零差异；on 在真实库有量化收益 | 当前阶段不得提前实现/排期 |
+| **P8 切换** | v13 迁移 + 回滚包 | P1–P6 完成；`S-03`、`E-01`、`E-07` 有结论 | `P8-1` 迁移器 + `--dry-run`；`P8-2` 切换与回滚演练 | 迁移前后工具输出一致（同一快照用例在迁移后库上重放）；回滚 < 5 分钟；强制迁移前快照；双平台 CI 通过 | 未做快照/dry-run 不得开写连接；`user_version` 只在此阶段变更 |
+
+补充约束：
+
+- **写连接边界**（`G-02`）：P0–P7 任何批次只允许只读打开旧库或用户库；写测试只用「新 schema 临时库」或「fixture 副本」，且测试后删除；快照录制亦然（见规格 §2）。
+- **阶段交接记录**：每个阶段结束时在该阶段最后一批报告里写「阶段退出对照表」（逐条列验收项与结果），证据归档后修改本文件 §9 变更记录。
+
+---
+
+## 4. 批次执行规范（固化 P0-A1/B/C 的做法）
+
+1. **固定工作树**：所有源码/测试改动在 `_pkg-build/p0a1/next-src-6d11c44`（新工具可放工作树根 `snapshot/` 等独立目录，见 §5）。开工先记录 HEAD；不 commit、不 push、不 reset、不 stash、不改历史。
+2. **开工快照**：每批开始时保存当时工作树相对 HEAD 的累计 diff 作为 `<批次>_BASELINE_BEFORE_<日期>.diff`；若有未跟踪测试文件，另存 `<批次>_BASELINE_<文件名>_<日期>.mjs`。本批最终 diff 一律**相对该基线**，不是相对 HEAD。
+3. **改动白名单**：批次卡列明允许修改/新增的文件；白名单外文件不改。长期禁止：旧仓库 `src/`/`parts/`/`lib/`/`test/`、`next-src/tsconfig.json`、schema/迁移（P8 前）、未经签字的依赖新增（`package.json` 仅作为本地环境项，不进 diff）。
+4. **真实输出**：报告里的测试数字、命令输出必须是实际执行结果；未跑的写「未运行」，未覆盖的写「未覆盖」，不得用「预期通过」代替。
+5. **全量验证命令**（在 `next-src-6d11c44` 下；Node 22 默认，Node 24 用完整路径）：
+
+   | 项 | 命令 | 通过标准 |
+   |---|---|---|
+   | 类型检查 | `node tools/build.mjs --check` | 通过，未写产物 |
+   | 测试 | `node tools/test.mjs`（Node 22.23.4 与 24.22.1 各一次） | 全绿，报告记录用例总数 |
+   | 架构 | `node tools/architecture.mjs` | 0 违规，记录文件/边数 |
+   | 空白检查 | `git diff --check` | 通过 |
+   | 回放 | 见下 | `REPLAY_IDENTICAL_TO_WORKTREE` |
+
+   回放口径（Windows 上必须关掉 autocrlf，否则字节不一致）：
+
+   ```bash
+   tmp=/tmp/replay-<batch>; mkdir -p "$tmp/base"
+   (cd _pkg-build/p0a1 && git archive HEAD next-src-6d11c44 | tar -x -C "$tmp/base")
+   (cd "$tmp/base" && git -c core.autocrlf=false apply <BASELINE>.diff \
+     && cp <BASELINE_UNTRACKED> next-src-6d11c44/test/<file> \
+     && git -c core.autocrlf=false apply <FINAL>.diff)
+   diff -rq --exclude=node_modules --exclude=package.json --exclude=dist \
+     "$tmp/base/next-src-6d11c44" _pkg-build/p0a1/next-src-6d11c44
+   ```
+
+6. **变异验证**：涉及安全/生命周期/授权守卫的批次，临时反转或移除守卫，确认对应用例变红后还原，报告如实记录。
+7. **交付物**：实施报告（修改文件及原因、测试结果、已实现/已测试/仅契约/未实现/剩余风险、验证输出摘要）、基线 diff、最终 diff、新增未跟踪测试快照（若有）。报告结论写「等待独立复审」或复审结论，不自行宣称已合并。
+8. **归档**：按负责人指示，将报告与 diff/快照通过 GitHub Git Data API 归档到 `lingou-shao/my-misc-reloom` 根目录（不推送源码）；归档后逐文件比对远端 blob SHA-256 与本地，确认其他条目未变动。
+
+---
+
+## 5. 下一批卡：`P0-1`（行为快照工具与 fixture）
+
+| 项 | 内容 |
+|---|---|
+| 目标 | 搭好行为快照录制/回放工具与固定 v12 fixture，产出首版金标准候选；不改产品代码 |
+| 规格 | 完全按 `P0_BEHAVIOR_SNAPSHOT_SPEC_2026-12-17.md` |
+| 允许新增 | 工作树根 `snapshot/**`（`README.md`、`record.mjs`、`verify.mjs`、`adapters/`、`lib/`、`cases/`、`fixture/`、`golden/` 候选、`allowlist.json` 草稿）；可在其中自建 `package.json` 或直接使用 `.mjs` |
+| 禁止 | 修改 `next-src-6d11c44/src/**`、`test/**`、`tsconfig.json`；修改旧仓库任何文件；对旧库/用户库写入；把真实用户数据带进 fixture |
+| 验收 | ① `node snapshot/record.mjs` 连跑两次输出字节一致；② T1 固定输入 ≥40 条且 17 个工具全部覆盖；T2 ≥3 场景、T5 5 块 + `toolPrefix` 改写样例；③ `manifest.json` 记录 fixture sha256、旧版 `lib/index.js` sha256、固定时钟/时区、Node 版本与各用例输出 sha256；④ `node snapshot/verify.mjs --impl <旧版 lib/index.js>` 0 差异；⑤ 白名单草稿（每条带决定编号或「待签」）提交负责人（`G-03`）；⑥ Node 22.23.4 与 24.22.1 均执行 |
+| 交付物 | `P0_S1_SNAPSHOT_TOOLING_REPORT_<日期>.md`、基线/最终 diff（若仅新增目录，写明新增文件清单与哈希）、`snapshot/` 下用例/金标准候选；按指示归档 |
+| 后续 | `P0-2`：冻结金标准 v1、签认白名单、并入回归入口；通过后进 `P1-1`（除非负责人另下安全收口指令，`G-04`） |
+
+风险提示（写入 `P0-1` 报告）：fixture 过小会造成「假等价」；旧版输出若含未固定时间/路径/排序，必须先修 fixture 或标 `unstable`，不得静默归一化；快照只是回归底线，不是全覆盖证明（审计 §10.4 的缺口见规格 §9）。
+
+---
+
+## 6. 生产接入前置条件与风险登记
+
+来源：P0-A1 定向修订报告 §5、P0-B §6、P0-C §6、审计 §9/§16、原则 §14。
+
+| 编号 | 事项 | 影响批次 / 触发 | 状态 |
+|---|---|---|---|
+| `PR-01` | 宿主真实认证来源（`HostAuthContext` 由 Host Adapter 从宿主已认证上下文构造，不读工具参数） | P6 宿主接线、生产上线 | 未开始 |
+| `PR-02` | 真实 `SessionOwnership` 数据源（当前默认 `refusingSessionOwnership`） | P3 写入、P6 工具 | 未开始 |
+| `PR-03` | `ownerOf → appendTurn` 非原子（TOCTOU）；会话归属可经 merge 改变 | P3 写入路径：需事务或条件写（expected owner） | 未解决（已特征化测试） |
+| `PR-04` | `appendTurn` 无幂等键；写后审计失败或调用方重试会重复追加 | P3：写入 + 审计同事务，或幂等键/`(sessionId, seq)` 唯一约束 | 未解决（已特征化测试） |
+| `PR-05` | 审计落盘方式未定（当前内存环 256；审计失败语义已在 P0-A1 处理） | `R-07`；生产接入前出方案 | 待定 |
+| `PR-06` | `host/dsh/plugin.ts` 的 disposer 仍是 `void loom.dispose()` 单次调用，不等待不重试 | 宿主接线 / 销毁流程；未退出任务期间连接保持打开 | 未解决（P0-C §6.1） |
+| `PR-07` | `TaskQueue.close()` 返回值由 `Promise<void>` 变为 `Promise<QueueCloseReport>` | 任何自定义队列实现需同步返回报告；P6 前检查 | 已记录（接口变更） |
+| `PR-08` | Promise 无法强杀不响应 `AbortSignal` 的任务；只能报 `settled=false` 并保留资源；`stop()` 最坏约 `2 × drainTimeoutMs`（默认约 10s） | 宿主销毁策略 / P6 接线 | 已记录 |
+| `PR-09` | 日志脱敏依赖字段名命中敏感键；未命中键的自由文本靠调用方约定；异常 name/code 含空格/非 ASCII 会被省略或回退 | 所有新模块接入日志时 | 已记录（设计取舍） |
+| `PR-10` | 同进程深层 import 仍可触达 `issueAccessScope`；`WeakSet` 不是密码学隔离，真正信任边界是 Host Adapter | 打包/公开导出审查、P6 | 已记录 |
+| `PR-11` | Windows 未进 CI（旧仓库 CI 仅 ubuntu）；本机双 Node 已跑过 | `E-06`；建议 P1 前解决 | 待定 |
+| `PR-12` | 快照覆盖不到的旧功能（农历/节气/节日、钟点规矩、日记镜像、快照备份、孤儿 gc、人设分区锁、混合身份整合、forget 全生命周期、导入、Windows 行为） | 审计 §10.4；各阶段单测补，不得以快照通过代替 | 未覆盖（明确登记） |
+
+---
+
+## 7. 文档地图
+
+| 文档 | 作用 |
+|---|---|
+| `REFACTOR_MASTER_PLAN_2026-12-17.md` | 本文件：阶段顺序、门禁、批次规范、风险登记 |
+| `DECISION_REGISTER_2026-12-17.md` | 40 条统一决策及旧编号对照；未签项的默认值 |
+| `P0_BEHAVIOR_SNAPSHOT_SPEC_2026-12-17.md` | P0-1/P0-2 的输入、输出、存储格式、验收、白名单与更新协议 |
+| `FULL_REWRITE_FEASIBILITY_AUDIT_2026-12-12.md` | 旧版事实/兼容矩阵/P0–P8 原始阶段表/未决 D1–D12 |
+| `FULL_REWRITE_ENGINEERING_PRINCIPLES_2026-12-13.md` | 模块边界、接口、依赖规则、扩展演练、原则决策 D-M1–D-M7 |
+| `L0_SECURITY_REMEDIATION_DESIGN_2026-12-12_REV2_2.md`、`B1_PREFLIGHT_*` | 旧版 L0 安全修复设计与开工前审查（独立工作流，非新版 P0–P8 主线） |
+| `P0_A1_*`、`P0_B_*`、`P0_C_*` | 已完成加固批次的报告与 diff；证据见 `my-misc-reloom` |
+
+---
+
+## 8. 计划变更规则
+
+1. 阶段顺序、退出验收、白名单政策变化，必须改本文件并在 §9 追加一行（日期、版本、变更、依据决策编号）。
+2. 未签决策采用「建议」时，批次报告必须写明「本批使用了 `X-xx` 的默认值及理由」，不能写成已签字。
+3. 与审计/原则冲突时，以本文件（更新更晚）为准，并在变更记录写出被替代的原文位置。
+4. 新发现但未决的问题：先登记到 `DECISION_REGISTER` 或 §6，不得在代码里用手工约定绕过。
+
+---
+
+## 9. 变更记录
+
+| 日期 | 版本 | 变更 | 依据 |
+|---|---|---|---|
+| 2026-12-17 | v1 | 建立总计划；确认 `G-01`（先行为快照）、`G-02`（v13 迁移前只读）、`A-01`（不允许换绑）、`R-01`（向量暂缓）；补齐 P0-1 批次卡与执行规范 | 本次对话确认；P0-A1/B/C 报告 |
+| 2026-12-17 | v1.1 | 负责人指令提前启动重构：`P1` 先落地只读存储兼容层（v1–v12 闸门、L0 只读仓储、会话归属）与模块化基础（类型/错误码/配置 schema 集中、R1–R8 架构检查）；`P0-2` 冻结与 `G-03` 白名单签认仍未完成，`golden/` 保持 `candidate`，未签差异不放行 | 负责人 2026-12-17 对话指令「开始重构吧…」；`P1_STORAGE_READONLY_REPORT_2026-12-17.md` |
+| 2026-12-18 | v1.2 | 目标对齐「打过 `Ornn8/chat-memory-benchmark` 2.2 的 qwen-base」；`P2-A` 交付记忆上下文编译器阀门纯逻辑（`planQuery`/`selectEvidence`/`renderMemoryContext`/`compileMemoryContext` + 3 端口 + 保守 token 估算 + 单测）；登记 `R-08`（语义通道按 dev 读数有条件重开）、`R-09`（整段记忆注入硬顶 ≤ 2100 token）、`R-10`（敏感/情绪风险门 + 固定使用规则）；`P2` 细分为 P2-A（本轮）/P2-B（v12 只读证据读取 + 词法/到期/实体聚合/最近对话通道 + 配置接线）/P2-C（基准适配器与 dev 读数），`P3` 含 `duePrecision` 修复；未改旧仓库、`snapshot/**` 与 `golden/`（仍 `candidate`） | 负责人 2026-12-18 目标与约束（≤2100 token；内部逻辑可重写；授权按建议执行）；`VALVE_DESIGN_2026-12-18.md`；`P2_A_VALVE_CORE_REPORT_2026-12-18.md`；`LEGACY_VALVE_NOTES_2026-12-18.md`；`BENCH22_CONTRACT_NOTES_2026-12-18.md` |
+| 2026-12-18 | v1.3 | `P2-B` 交付 v12 只读证据读取器 + 三通道（`lexical`/`due`/`entity`；最近对话由 `EvidenceReader.recentTurns` 进编译用例）+ `memoryContext` 配置与容器/服务接线（默认 2000、schema 与装配双重硬顶 2100；无库 `Unavailable` fail-closed）+ 单测；实现细节修正：关键词虚词表去掉 `看`（「看房」不再被误杀）、实体扫描匹配计数与 LIMIT 移入 SQL（高 id 命中不再被截断）；`P2-C` 基准适配器与 dev 读数仍未开始，`R-08` 语义通道维持有条件重开 | 负责人 2026-12-18 指令「接着下一批次」；`P2_B_VALVE_CHANNELS_REPORT_2026-12-18.md` |

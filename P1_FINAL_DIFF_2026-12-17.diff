@@ -1,0 +1,1501 @@
+diff --git a/next-src-6d11c44/ARCHITECTURE.md b/next-src-6d11c44/ARCHITECTURE.md
+new file mode 100644
+index 0000000..25b5f2f
+--- /dev/null
++++ b/next-src-6d11c44/ARCHITECTURE.md
+@@ -0,0 +1,100 @@
++# 新版模块架构（P1 基线）
++
++> 目标：可维护、按职责分块、入口只做装配；依赖方向由 `tools/architecture.mjs` 机器检查（R1–R8）。
++> 本文件随批次更新；未实现的能力明确标为「未实现」，不以空壳占位。
++
++## 1. 分层与目录
++
++```
++src/
++  index.ts                         公开导出面（只 re-export，不含逻辑、不做装配）
++  domain/                          核心业务（纯 TS：禁止 node:/外部包）
++    types.ts                       领域数据类型唯一来源（RawTurn/LayerRef/Candidate/...）
++    ids.ts                         品牌标识与运行期校验（IdentityId/SessionId）
++    errors.ts                      错误类 + ERROR_CODES 错误码唯一来源
++    access.ts                      AccessScope 签发与读写判定（安全核心）
++  application/                     用例与端口（禁止 node:/外部包、禁止依赖 infrastructure）
++    services.ts                    装配后的服务集合（LoomServices）
++    runtime.ts                     生命周期状态机（start/stop/dispose）
++    ports/                         所有外部能力的接口契约（唯一接缝）
++      memory-repository.ts         MemoryRepository / SessionOwnership
++      authorizer.ts                授权端口
++      keyword-index.ts             检索端口（契约；P2 实现）
++      ranker.ts / vector-index.ts / embedding-provider.ts / language-model.ts
++      clock.ts / audit.ts / task-queue.ts / logger.ts
++    use-cases/
++      record-turn.ts               记录一轮（已实现，含授权/审计/归属校验）
++      recall.ts                    检索用例（契约 + 待办清单；P2–P4 实现）
++  infrastructure/                  适配器实现（可依赖 node:/外部包）
++    storage/                       SQLite 唯一出口（只有本目录可 import node:sqlite）
++      connection.ts                只读打开已存在库；不创建、不迁移、query_only
++      schema.ts                    版本闸门（可读 v1–v12）与结构画像
++      rows.ts                      行 → 领域对象校验映射（缺列按旧迁移默认兼容）
++      sqlite-memory-repository.ts  MemoryRepository 只读实现（P1）
++      sqlite-session-ownership.ts  sessions.identity_id 只读查询
++    time/                          时间实现（SystemClock；业务时区/日期策略后续批次补齐）
++    logging/                       日志与审计内存实现（统一脱敏）
++    queue/                         后台任务队列（InMemoryTaskQueue）
++    embedding/ llm/                Unconfigured 失败实现（fail closed）
++    placeholder/                   未实现能力的 NotImplementedYet 占位（如实报告未实现）
++  surface/                         对外交互面（工具 / 协议）；只能依赖 application + domain
++    tools/                         [未实现] 17 个 memory_* 工具（P6）
++    protocol/                      [未实现] 5 个提示词块 / 文本协议（P4/P6）
++  composition/                     装配层（唯一同时看到 domain/application/infrastructure/surface）
++    config.ts                      配置 schema 唯一来源（只有本文件可 import schemastery）
++    container.ts                   依赖注入唯一装配点（createLoomNext）
++  host/
++    dsh/                           宿主适配（只 import composition）
++      plugin.ts                    插件入口 apply：解析 ctx/logger → container → effect
++      logger-adapter.ts            宿主 logger 适配
++```
++
++### 尚未拆出的目录（按阶段落地，不提前建空壳）
++
++| 目录 | 内容 | 阶段 |
++|---|---|---|
++| `src/infrastructure/retrieval/` | 分词器（`indexText` 数据格式）、FTS 表达式编译、BM25 打分 | P2 |
++| `src/infrastructure/llm/`（真实实现） | 宿主 LLM 适配 | P4/P6 |
++| `src/surface/tools/`、`src/surface/protocol/` | 17 工具、5 提示块与协议渲染 | P4/P6 |
++| `src/infrastructure/time/`（业务部分） | 本地日期/节日/相对时间解析（旧 `time.ts`） | P4 |
++
++## 2. 职责与边界规则（`tools/architecture.mjs`）
++
++| 规则 | 内容 |
++|---|---|
++| R1 | 依赖只向下：`domain ← application ← infrastructure ← surface ← composition ← host`；`src/index.ts` 为入口导出面 |
++| R2 | `domain` 不得依赖 `node:` 或任何外部包（纯业务） |
++| R3 | `application` 不得依赖 `node:` / 外部包 / 具体 `infrastructure` |
++| R4 | `infrastructure` 不得依赖 `surface` / `host` |
++| R5 | 无循环依赖 |
++| R6 | 只有 `composition` 可以同时见到各层 |
++| R7 | 只有 `src/infrastructure/storage/` 可以 `import 'node:sqlite'`（SQL 出口唯一） |
++| R8 | 只有 `src/composition/config.ts` 可以 `import '@deepseek-ai/schemastery'`（配置 schema 唯一来源） |
++
++## 3. 集中点（唯一来源）
++
++| 内容 | 位置 | 说明 |
++|---|---|---|
++| 类型定义 | `src/domain/types.ts`（数据模型）+ `ids.ts` / `access.ts`（品牌标识与授权类型） | 数据库行形状不放这里；在 `infrastructure/storage/rows.ts` 做校验后再转领域类型 |
++| 错误码 | `src/domain/errors.ts` 的 `ERROR_CODES` | `LoomErrorCode` 从常量表推导；其它模块不得自造同义字符串 |
++| 配置 schema | `src/composition/config.ts` 的 `LoomConfig` | 宿主 `plugin.ts` 只 re-export；R8 机器检查 |
++| SQL / SQLite 驱动 | `src/infrastructure/storage/` | 其它层只通过端口访问；R7 机器检查 |
++| 装配 | `src/composition/container.ts` | 唯一 DI 装配点；默认实现全部 fail-closed |
++| 插件入口 | `src/host/dsh/plugin.ts` | 只做 ctx→logger→container→runtime.start→effect 装配 |
++
++## 4. 当前能力状态（2026-12-17）
++
++- 已实现：`recordTurn` 用例、运行时生命周期、内存队列、日志脱敏、只读 SQLite 存储兼容层（v1–v12 版本闸门、结构画像、L0 读取仓储、会话归属查询）、容器按 `storage.mode=sqlite-readonly` 接线真实只读仓储。
++- 契约/占位：`recall`、关键词/向量索引、Ranker、Embedding、LLM（均 `NotImplementedYet` / `Unavailable`，不得返回空结果伪装成功）。
++- 未实现：P2 词法检索、P3 写入与整理、P4 渲染与预算、P5 归档与人设/身份、P6 工具/协议/宿主认证、P8 v13 迁移。
++- 约束：`G-02` 在 v13 迁移前旧库只读；任何写入路径不得在本阶段接入。
++
++## 5. 新增能力时怎么做
++
++1. 在 `application/ports/` 定义或复用端口（不泄露 SQL/宿主类型）。
++2. 在 `infrastructure/<领域>/` 实现适配器；存储类只能放 `infrastructure/storage/`。
++3. 在 `application/use-cases/` 编排（只依赖端口与 domain）。
++4. 需要暴露给模型时在 `surface/tools|protocol/` 写交互面（只依赖 application + domain）。
++5. 在 `composition/container.ts` 接线，默认实现保持 fail-closed；配置只加到 `composition/config.ts`。
++6. 测试：单元测试覆盖端口实现；行为等价用 `snapshot/verify.mjs` 对应用例验证（差异只走 `G-03` 白名单）。
++7. 运行 `node tools/build.mjs --check`、`node tools/architecture.mjs`、`node tools/test.mjs`（Node 22 与 24 各一次）。
+diff --git a/next-src-6d11c44/src/application/ports/keyword-index.ts b/next-src-6d11c44/src/application/ports/keyword-index.ts
+index 8220cd4..1c99e88 100644
+--- a/next-src-6d11c44/src/application/ports/keyword-index.ts
++++ b/next-src-6d11c44/src/application/ports/keyword-index.ts
+@@ -1,6 +1,6 @@
+ import type { AccessScope } from "../../domain/access.js";
+ import type { IdentityId } from "../../domain/ids.js";
+-import type { LayerRef } from "../../domain/memory.js";
++import type { LayerRef } from "../../domain/types.js";
+ 
+ /**
+  * 关键词索引（二元词 / FTS5）。
+diff --git a/next-src-6d11c44/src/application/ports/memory-repository.ts b/next-src-6d11c44/src/application/ports/memory-repository.ts
+index 3d9c916..dab9ba8 100644
+--- a/next-src-6d11c44/src/application/ports/memory-repository.ts
++++ b/next-src-6d11c44/src/application/ports/memory-repository.ts
+@@ -1,4 +1,4 @@
+-import type { MemoryLayer, RawTurn } from "../../domain/memory.js";
++import type { MemoryLayer, RawTurn } from "../../domain/types.js";
+ import type { AccessScope } from "../../domain/access.js";
+ import type { IdentityId, SessionId } from "../../domain/ids.js";
+ import { Unauthorized } from "../../domain/errors.js";
+@@ -11,8 +11,14 @@ import { Unauthorized } from "../../domain/errors.js";
+  * 返回空。旧版的 `l0TextRange` 完全没有身份过滤，`l0ByIds` 也没有——那类函数
+  * 一旦被新代码复用，越权就是默认行为。
+  *
+- * 本批只定义契约，不实现（SQLite 实现在下一批）。未实现的方法由
+- * `UnimplementedMemoryRepository` 统一抛 `NotImplementedYet`。
++ * 本批只定义契约；只读实现位于存储适配层（P1，只读打开 v1–v12），
++ * 写入路径仍由占位实现抛 `NotImplementedYet`。
++ *
++ * 读取语义（P1 明确，实现与测试都按这份口径）：
++ *   - scope 必须可信；scope 带 sessionId 时必须等于入参 sessionId；
++ *   - 会话真实归属取自 `sessions.identity_id`，并以 `mayRead` 判定（master 可跨身份）；
++ *   - 缺会话与无权读取统一抛 `Unauthorized`（不泄露会话是否存在）；
++ *   - 查询同时带 `session_id` 与归属 `identity_id` 双约束（混合会话里的外身份行不返回）。
+  */
+ export interface AppendResult {
+ 	readonly storedAt: number;
+@@ -33,16 +39,28 @@ export interface MemoryRepository {
+ 	 */
+ 	appendTurn(turn: RawTurn): Promise<AppendResult>;
+ 
+-	/** 取某会话最近的原话（按 seq 倒序取 limit 条后正序返回）。 */
++	/** 取某会话最近的原话：按 seq（`l0.id`）倒序取 `limit` 条后，翻回正序返回。 */
+ 	recentTurns(scope: AccessScope, sessionId: SessionId, limit: number): Promise<readonly RawTurn[]>;
+ 
+-	/** 按区间取原话。**区间完整性由实现保证**：缺行/端点缺失必须抛错，不得返回短数组。 */
++	/**
++	 * 按区间取原话（闭区间，按 seq 正序）。
++	 *
++	 * **区间完整性由实现保证**：区间内每个 id 都必须存在且属于目标会话与归属身份；
++	 * 缺行、越界或混入其他会话/身份的行一律抛 `DataCorruption`，不得返回短数组，
++	 * 也不得在错误细节中暴露他人行。
++	 */
+ 	turnsBetween(scope: AccessScope, sessionId: SessionId, fromSeq: number, toSeq: number): Promise<readonly RawTurn[]>;
+ 
+-	/** 计数（诊断与预算用）。 */
++	/** 计数（诊断与预算用）：目标会话内、归属身份的原话行数。 */
+ 	countTurns(scope: AccessScope, sessionId: SessionId): Promise<number>;
+ 
+-	/** 某身份下某层的行数。派生层用这个判断"索引是否落后"。 */
++	/**
++	 * scope 所属身份在某层的行数（`WHERE identity_id = scope.identityId`）。
++	 *
++	 * 表层映射：`l0→l0`、`fact→facts`、`event→events`、`archive→arc_event`、
++	 * `doc→loom_docs`。旧版本不存在的表返回 0；派生层（`vector` / `keyword`）
++	 * 不归仓储计数，抛 `NotImplementedYet`（避免返回 0 被误读为"索引不落后"）。
++	 */
+ 	countLayer(scope: AccessScope, layer: MemoryLayer): Promise<number>;
+ 
+ 	health(): Promise<RepositoryHealth>;
+diff --git a/next-src-6d11c44/src/application/ports/ranker.ts b/next-src-6d11c44/src/application/ports/ranker.ts
+index f937425..b8b4072 100644
+--- a/next-src-6d11c44/src/application/ports/ranker.ts
++++ b/next-src-6d11c44/src/application/ports/ranker.ts
+@@ -1,4 +1,4 @@
+-import type { LayerRef } from "../../domain/memory.js";
++import type { LayerRef } from "../../domain/types.js";
+ 
+ /**
+  * 融合端口 —— **本批只定义形状，不固定算法**（任务书明确要求）。
+diff --git a/next-src-6d11c44/src/application/ports/vector-index.ts b/next-src-6d11c44/src/application/ports/vector-index.ts
+index 0d5d123..f970fc5 100644
+--- a/next-src-6d11c44/src/application/ports/vector-index.ts
++++ b/next-src-6d11c44/src/application/ports/vector-index.ts
+@@ -1,5 +1,5 @@
+ import type { IdentityId } from "../../domain/ids.js";
+-import type { LayerRef } from "../../domain/memory.js";
++import type { LayerRef } from "../../domain/types.js";
+ 
+ /**
+  * 向量索引端口 —— **派生数据**，整层可删除、可重建。
+diff --git a/next-src-6d11c44/src/application/use-cases/recall.ts b/next-src-6d11c44/src/application/use-cases/recall.ts
+index 03cb39f..cb6e04d 100644
+--- a/next-src-6d11c44/src/application/use-cases/recall.ts
++++ b/next-src-6d11c44/src/application/use-cases/recall.ts
+@@ -1,6 +1,6 @@
+ import { NotImplementedYet } from "../../domain/errors.js";
+ import type { AccessScope } from "../../domain/access.js";
+-import type { Candidate, LayerRef } from "../../domain/memory.js";
++import type { Candidate, LayerRef } from "../../domain/types.js";
+ import type { SessionId } from "../../domain/ids.js";
+ 
+ /**
+diff --git a/next-src-6d11c44/src/application/use-cases/record-turn.ts b/next-src-6d11c44/src/application/use-cases/record-turn.ts
+index 5ad4515..cc49c8a 100644
+--- a/next-src-6d11c44/src/application/use-cases/record-turn.ts
++++ b/next-src-6d11c44/src/application/use-cases/record-turn.ts
+@@ -1,7 +1,7 @@
+ import { isTrustedScope, type AccessScope } from "../../domain/access.js";
+ import { DataCorruption, LoomError, Unauthorized, Unavailable } from "../../domain/errors.js";
+ import { sameIdentity, sameSession, toIdentityId, type IdentityId } from "../../domain/ids.js";
+-import type { RawTurn } from "../../domain/memory.js";
++import type { RawTurn } from "../../domain/types.js";
+ import type { Clock } from "../ports/clock.js";
+ import type { AuditSink } from "../ports/audit.js";
+ import type { MemoryRepository, SessionOwnership } from "../ports/memory-repository.js";
+diff --git a/next-src-6d11c44/src/composition/container.ts b/next-src-6d11c44/src/composition/container.ts
+index ebd7f57..c00c6bf 100644
+--- a/next-src-6d11c44/src/composition/container.ts
++++ b/next-src-6d11c44/src/composition/container.ts
+@@ -17,7 +17,10 @@ import {
+ 	UnimplementedRanker,
+ 	UnimplementedVectorIndex
+ } from "../infrastructure/placeholder/unimplemented.js";
+-import { openExistingDatabase, type SqliteConnection } from "../infrastructure/sqlite/connection.js";
++import { openExistingDatabase, type SqliteConnection } from "../infrastructure/storage/connection.js";
++import { READABLE_SCHEMA_VERSIONS } from "../infrastructure/storage/schema.js";
++import { SqliteMemoryRepository } from "../infrastructure/storage/sqlite-memory-repository.js";
++import { SqliteSessionOwnership } from "../infrastructure/storage/sqlite-session-ownership.js";
+ import { DataCorruption } from "../domain/errors.js";
+ 
+ /**
+@@ -61,15 +64,35 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 	const log = overrides.logger ?? logger ?? new ConsoleLogger("memory-loom-next", config.logLevel);
+ 
+ 	let connection: SqliteConnection | null = null;
+-	if (config.storage.mode === "sqlite-readonly") {
+-		const path = config.storage.path.trim();
+-		if (path.length === 0) {
+-			throw new DataCorruption("storage.mode=sqlite-readonly 时必须给出 storage.path", { mode: config.storage.mode });
++	let sqliteRepository: SqliteMemoryRepository | null = null;
++	let sqliteOwnership: SqliteSessionOwnership | null = null;
++	try {
++		if (config.storage.mode === "sqlite-readonly") {
++			const path = config.storage.path.trim();
++			if (path.length === 0) {
++				throw new DataCorruption("storage.mode=sqlite-readonly 时必须给出 storage.path", { mode: config.storage.mode });
++			}
++			/*
++			 * P1 只读兼容层：接受 v1–v12（只读、绝不迁移）。版本闸门在
++			 * `openExistingDatabase` 内，读路径缺列由仓储按旧版默认值兼容。
++			 */
++			connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
++			sqliteRepository = new SqliteMemoryRepository(connection);
++			sqliteOwnership = new SqliteSessionOwnership(connection);
++			log.info("storage.opened", { path, schemaVersion: connection.schemaVersion, readOnly: connection.readOnly });
++		} else {
++			log.info("storage.disabled", { mode: config.storage.mode });
++		}
++	} catch (error) {
++		/* 连接打开后任何装配失败都要释放句柄，否则 Windows 上文件会被占住。 */
++		if (connection !== null) {
++			try {
++				connection.close();
++			} catch {
++				/* 关闭失败不能盖住原始错误。 */
++			}
+ 		}
+-		connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: [12] });
+-		log.info("storage.opened", { path, schemaVersion: connection.schemaVersion, readOnly: connection.readOnly });
+-	} else {
+-		log.info("storage.disabled", { mode: config.storage.mode });
++		throw error;
+ 	}
+ 
+ 	const queue =
+@@ -96,9 +119,11 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 		 * 因此默认装配不可能变成"静态放行"。
+ 		 */
+ 		authorizer: overrides.authorizer ?? refusingAuthorizer("本批未接入宿主认证，默认拒绝"),
+-		repository: overrides.repository ?? new UnimplementedMemoryRepository(),
++		repository: overrides.repository ?? sqliteRepository ?? new UnimplementedMemoryRepository(),
+ 		sessionOwnership:
+-			overrides.sessionOwnership ?? refusingSessionOwnership("本批未接入会话归属数据源，默认拒绝"),
++			overrides.sessionOwnership ??
++			sqliteOwnership ??
++			refusingSessionOwnership("本批未接入会话归属数据源，默认拒绝"),
+ 		keywordIndex: overrides.keywordIndex ?? new UnimplementedKeywordIndex(),
+ 		embedding: overrides.embedding ?? new UnconfiguredEmbedding("embedding.mode=off"),
+ 		vectors: overrides.vectors ?? new UnimplementedVectorIndex(),
+diff --git a/next-src-6d11c44/src/domain/errors.ts b/next-src-6d11c44/src/domain/errors.ts
+index e0d8c10..1b3625c 100644
+--- a/next-src-6d11c44/src/domain/errors.ts
++++ b/next-src-6d11c44/src/domain/errors.ts
+@@ -1,23 +1,30 @@
+ /**
+- * 新骨架的错误分类（§11.4 的类型契约要求"错误类型明确，避免静默吞错"）。
++ * 统一错误分类与错误码（唯一来源）。
+  *
+  * 旧版全仓只有 1 个自定义错误类、32 处空 `catch {}`，调用方无法区分
+  * "没有数据" 与 "数据库坏了"。这一层把错误分成有限几族，让上层能按族决策：
+  * 拒绝 / 降级 / 重试 / 上报。
+  *
+- * 约定：**任何"本批尚未实现"的路径一律抛 `NotImplementedYet`，不返回空值。**
+- * 空数组会被上层当成"查过了，确实没有"，这是最危险的一种伪装。
++ * 约束：
++ *   - **新错误码只能加在 `ERROR_CODES`**，`LoomErrorCode` 从常量表推导；
++ *     其它模块不得再维护一套同义字符串。
++ *   - 本文件是 `domain`，不依赖任何运行时模块。
++ *   - 任何"尚未实现"的路径一律抛 `NotImplementedYet`，不返回空值。
++ *     空数组会被上层当成"查过了，确实没有"，这是最危险的一种伪装。
+  */
+ 
+-export type LoomErrorCode =
+-	| "invalid-identity"
+-	| "unauthorized"
+-	| "not-found"
+-	| "data-corruption"
+-	| "unavailable"
+-	| "conflict"
+-	| "aborted"
+-	| "not-implemented";
++export const ERROR_CODES = Object.freeze({
++	invalidIdentity: "invalid-identity",
++	unauthorized: "unauthorized",
++	notFound: "not-found",
++	dataCorruption: "data-corruption",
++	unavailable: "unavailable",
++	conflict: "conflict",
++	aborted: "aborted",
++	notImplemented: "not-implemented"
++} as const);
++
++export type LoomErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
+ 
+ export class LoomError extends Error {
+ 	readonly code: LoomErrorCode;
+@@ -34,7 +41,7 @@ export class LoomError extends Error {
+ /** 身份标识为空或形状非法。空字符串必须在拼 SQL 之前就被拒绝。 */
+ export class InvalidIdentityId extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("invalid-identity", message, details);
++		super(ERROR_CODES.invalidIdentity, message, details);
+ 		this.name = "InvalidIdentityId";
+ 	}
+ }
+@@ -42,7 +49,7 @@ export class InvalidIdentityId extends LoomError {
+ /** 越权读写。属于安全事件，调用方必须记审计，不得静默返回空。 */
+ export class Unauthorized extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("unauthorized", message, details);
++		super(ERROR_CODES.unauthorized, message, details);
+ 		this.name = "Unauthorized";
+ 	}
+ }
+@@ -50,15 +57,15 @@ export class Unauthorized extends LoomError {
+ /** 目标不存在（会话、引用、身份）。与 `Unauthorized` 分开：前者不该泄露存在性。 */
+ export class NotFound extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("not-found", message, details);
++		super(ERROR_CODES.notFound, message, details);
+ 		this.name = "NotFound";
+ 	}
+ }
+ 
+-/** 库里的数据不满足契约（缺列、版本不符、行形状错误）。 */
++/** 库里的数据不满足契约（缺列、版本不符、行形状错误、区间不完整）。 */
+ export class DataCorruption extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("data-corruption", message, details);
++		super(ERROR_CODES.dataCorruption, message, details);
+ 		this.name = "DataCorruption";
+ 	}
+ }
+@@ -66,7 +73,7 @@ export class DataCorruption extends LoomError {
+ /** 外部能力不可用（模型、向量服务、扩展未加载）。**必须 fail closed，不得降级为"空结果"。** */
+ export class Unavailable extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("unavailable", message, details);
++		super(ERROR_CODES.unavailable, message, details);
+ 		this.name = "Unavailable";
+ 	}
+ }
+@@ -74,7 +81,7 @@ export class Unavailable extends LoomError {
+ /** 唯一键冲突或并发写冲突。 */
+ export class Conflict extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("conflict", message, details);
++		super(ERROR_CODES.conflict, message, details);
+ 		this.name = "Conflict";
+ 	}
+ }
+@@ -82,7 +89,7 @@ export class Conflict extends LoomError {
+ /** 被取消（关停、超时、显式 abort）。 */
+ export class Aborted extends LoomError {
+ 	constructor(message: string, details: Readonly<Record<string, unknown>> = {}) {
+-		super("aborted", message, details);
++		super(ERROR_CODES.aborted, message, details);
+ 		this.name = "Aborted";
+ 	}
+ }
+@@ -96,7 +103,7 @@ export class NotImplementedYet extends LoomError {
+ 	readonly todo: readonly string[];
+ 
+ 	constructor(feature: string, todo: readonly string[]) {
+-		super("not-implemented", `${feature} 尚未实现（本批只交付骨架）`, { feature, todo });
++		super(ERROR_CODES.notImplemented, `${feature} 尚未实现（本批只交付骨架）`, { feature, todo });
+ 		this.name = "NotImplementedYet";
+ 		this.feature = feature;
+ 		this.todo = todo;
+diff --git a/next-src-6d11c44/src/domain/memory.ts b/next-src-6d11c44/src/domain/types.ts
+similarity index 65%
+rename from next-src-6d11c44/src/domain/memory.ts
+rename to next-src-6d11c44/src/domain/types.ts
+index 1dc6909..6a11ea7 100644
+--- a/next-src-6d11c44/src/domain/memory.ts
++++ b/next-src-6d11c44/src/domain/types.ts
+@@ -1,23 +1,31 @@
+ import type { IdentityId, SessionId } from "./ids.js";
+ 
+ /**
+- * 记忆的领域形状。
++ * 领域类型集中定义（唯一来源）。
+  *
+- * 这一层只放"业务上是什么"，不放"数据库里长什么样"：
++ * 这里只放"业务上是什么"，不放"数据库里长什么样"：
+  *   - `RawTurn` 是 L0 原话（逐字，用户/助手/工具）。
+  *   - `MemoryLayer` 区分权威层与派生层。**派生层可以整层删掉重建**，
+- *     这是向量索引与 Embedding 的定位（任务书："可删除、可重建的派生数据"）。
+- *   - 数据库行形状（`Row`）不在这里，在 Infrastructure 的 hydrate 层，
++ *     这是向量索引与 Embedding 的定位。
++ *   - 数据库行形状（`Row`）不在这里，在 `infrastructure/storage/rows.ts`，
+  *     校验通过后才变成这里的类型（§11.4 的双型制）。
++ *
++ * 品牌标识 `IdentityId` / `SessionId` 的定义在 `ids.ts`（带运行期校验），
++ * 授权上下文 `AccessScope` 在 `access.ts`；这里统一再导出，调用方拿领域类型
++ * 只需要记住一个入口。
+  */
+ 
++export type { IdentityId, SessionId } from "./ids.js";
++export type { AccessScope } from "./access.js";
++export type { LoomErrorCode } from "./errors.js";
++
+ export type TurnRole = "user" | "assistant" | "tool";
+ 
+-/** 一条 L0 原话。`seq` 是会话内的单调序号，不是全局行号。 */
++/** 一条 L0 原话。`seq` 是 `l0.id`（库内单调，引用 `#L<seq>` / 区间端点都用它）。 */
+ export interface RawTurn {
+ 	readonly identityId: IdentityId;
+ 	readonly sessionId: SessionId;
+-	/** 会话内单调递增的序号。同一 turn 可能有多条（用户/助手/工具）。 */
++	/** `l0.id`，非负整数。 */
+ 	readonly seq: number;
+ 	/** 逻辑轮次。多条 seq 可以属于同一 turn。 */
+ 	readonly turn: number;
+@@ -30,7 +38,7 @@ export interface RawTurn {
+ }
+ 
+ /**
+- * 记忆层。`archive` 是 ARC 压缩层的逻辑名，不是另一张表。
++ * 记忆层。`archive` 是 ARC 压缩层的逻辑名。
+  *
+  * 权威层：`l0` / `fact` / `event`（不可由其它层重算）。
+  * 派生层：`vector` / `keyword`（索引），整层可 drop 后重建。
+diff --git a/next-src-6d11c44/src/index.ts b/next-src-6d11c44/src/index.ts
+index 24045a2..93266c5 100644
+--- a/next-src-6d11c44/src/index.ts
++++ b/next-src-6d11c44/src/index.ts
+@@ -27,11 +27,12 @@ export type { AccessScope } from "./domain/access.js";
+ export { assertMayRead, assertMayWrite, isTrustedScope, mayRead, mayWrite } from "./domain/access.js";
+ export type { IdentityId, SessionId } from "./domain/ids.js";
+ export { sameIdentity, sameSession, toIdentityId, toSessionId } from "./domain/ids.js";
+-export type { Budget, Candidate, LayerRef, MemoryLayer, RawTurn, TurnRole } from "./domain/memory.js";
++export type { Budget, Candidate, LayerRef, MemoryLayer, RawTurn, TurnRole } from "./domain/types.js";
+ export {
+ 	Aborted,
+ 	Conflict,
+ 	DataCorruption,
++	ERROR_CODES,
+ 	InvalidIdentityId,
+ 	LoomError,
+ 	NotFound,
+diff --git a/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts b/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
+index 04873ec..b2e2c57 100644
+--- a/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
++++ b/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
+@@ -1,7 +1,7 @@
+ import { NotImplementedYet } from "../../domain/errors.js";
+ import type { AccessScope } from "../../domain/access.js";
+ import type { IdentityId, SessionId } from "../../domain/ids.js";
+-import type { LayerRef, MemoryLayer, RawTurn } from "../../domain/memory.js";
++import type { LayerRef, MemoryLayer, RawTurn } from "../../domain/types.js";
+ import type { AppendResult, MemoryRepository, RepositoryHealth } from "../../application/ports/memory-repository.js";
+ import type { KeywordHit, KeywordIndex } from "../../application/ports/keyword-index.js";
+ import type { VectorHit, VectorIndex, VectorIndexStats, VectorRow } from "../../application/ports/vector-index.js";
+diff --git a/next-src-6d11c44/src/infrastructure/sqlite/connection.ts b/next-src-6d11c44/src/infrastructure/storage/connection.ts
+similarity index 68%
+rename from next-src-6d11c44/src/infrastructure/sqlite/connection.ts
+rename to next-src-6d11c44/src/infrastructure/storage/connection.ts
+index 44cf8e2..d182dd3 100644
+--- a/next-src-6d11c44/src/infrastructure/sqlite/connection.ts
++++ b/next-src-6d11c44/src/infrastructure/storage/connection.ts
+@@ -3,23 +3,21 @@ import { DatabaseSync } from "node:sqlite";
+ import { DataCorruption } from "../../domain/errors.js";
+ 
+ /**
+- * 打开**已存在**的 SQLite 库，只读。
++ * 只读打开已存在的 SQLite 库（存储层最底层驱动封装）。
+  *
+- * 三条硬约束（本批的红线）：
++ * 三条硬约束（P1 红线，`G-02`）：
+  *   1. **绝不创建库**。路径不存在直接抛 `DataCorruption`。旧版 `openDatabase`
+- *      是"打开或创建"，重写期最危险的动作就是让某个新入口顺手建出一个空库，
+- *      然后旧库看起来"丢了"。
+- *   2. **绝不迁移**。只读 `PRAGMA user_version` 做版本记录；版本不在已知集合里
+- *      就拒绝打开（抛错），而不是尝试升级。v13 的写入必须由专门的迁移批次负责。
+- *   3. **默认只读**。写连接要显式传 `readOnly: false`，且本批没有任何调用方这样做。
++ *      是"打开或创建"，重写期最危险的动作就是让某个新入口顺手建出一个空库。
++ *   2. **绝不迁移**。只读 `PRAGMA user_version` 做版本校验；版本不在已知集合里
++ *      就拒绝打开，绝不执行 `migrate()`、不建表、不改列、不重建索引。
++ *   3. **默认只读**，且只读连接额外 `PRAGMA query_only = ON`：即使上层拿到句柄
++ *      误写，也会在驱动层被拒绝，而不是靠调用方自律。
+  *
+- * 为什么不是 `Repository` 的实现：仓储的语义是"给我某个身份的记忆"，需要先有
+- * `AccessScope → WHERE` 的翻译与区间完整性校验（B1 那套判据）。本批只验证
+- * "能安全地打开旧库并说出它的版本"，其余留给下一批。
++ * 注意：这里不设置 `journal_mode`。改 journal_mode 会写数据库头，只读连接不能做。
+  */
+ export interface OpenExistingOptions {
+ 	readonly path: string;
+-	/** 默认 true。写成 false 需要显式理由，且本批不提供写入路径。 */
++	/** 默认 true。写成 false 需要显式理由；P1 没有任何调用方这样做。 */
+ 	readonly readOnly?: boolean;
+ 	/** 允许的 `user_version` 集合。缺省则不校验（仅诊断用）。 */
+ 	readonly knownSchemaVersions?: readonly number[];
+@@ -30,7 +28,7 @@ export interface SqliteConnection {
+ 	/** 打开时读到的 `user_version`。 */
+ 	readonly schemaVersion: number;
+ 	readonly readOnly: boolean;
+-	/** 原始句柄。仅 Infrastructure 内部与诊断使用，不得外泄给 Application。 */
++	/** 原始句柄。**仅 `infrastructure/storage/` 内使用**，不得外泄给 Application。 */
+ 	readonly db: DatabaseSync;
+ 	close(): void;
+ }
+@@ -56,6 +54,13 @@ export function openExistingDatabase(options: OpenExistingOptions): SqliteConnec
+ 				known: [...known]
+ 			});
+ 		}
++		if (readOnly) {
++			/*
++			 * 连接级的额外保险：只读句柄上禁止任何写入（含 DDL/PRAGMA 写盘）。
++			 * 这是连接本地设置，不写数据库文件。
++			 */
++			db.exec("PRAGMA query_only = ON");
++		}
+ 		let closed = false;
+ 		return {
+ 			path: options.path,
+diff --git a/next-src-6d11c44/src/infrastructure/storage/rows.ts b/next-src-6d11c44/src/infrastructure/storage/rows.ts
+new file mode 100644
+index 0000000..19c4099
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/storage/rows.ts
+@@ -0,0 +1,79 @@
++import { DataCorruption } from "../../domain/errors.js";
++import type { RawTurn, TurnRole } from "../../domain/types.js";
++
++/**
++ * 数据库行 → 领域对象的校验映射（hydrate）。
++ *
++ * 旧版用一批 `asNumber$1` / `asString$1` 宽松转换：列缺失时回落默认值，类型不对
++ * 时悄悄变成空串或 `undefined`，错误一路流到渲染层。这里保留旧版的**缺省语义**
++ * （旧库缺失列按迁移将写入的默认值补齐），但对**已有列**做严格校验：类型不对、
++ * 主键非法、枚举越界一律抛 `DataCorruption`，并带上表名与列名。
++ *
++ * 目前 P1 只读路径消费 `l0` 行；其余表在各自读取路径落地时按同一规则追加。
++ */
++
++const TURN_ROLES: ReadonlySet<string> = new Set<TurnRole>(["user", "assistant", "tool"]);
++
++function bad(table: string, column: string, expected: string, value: unknown): never {
++	throw new DataCorruption(`${table}.${column} 行值不符合契约（期望 ${expected}）`, {
++		table,
++		column,
++		actualType: value === null ? "null" : typeof value
++	});
++}
++
++function textOf(row: Record<string, unknown>, table: string, column: string): string {
++	const value = row[column];
++	if (typeof value !== "string") bad(table, column, "string", value);
++	return value;
++}
++
++function intOf(row: Record<string, unknown>, table: string, column: string): number {
++	const value = row[column];
++	if (typeof value !== "number" || !Number.isInteger(value)) bad(table, column, "integer", value);
++	return value;
++}
++
++function nullableTextOf(row: Record<string, unknown>, table: string, column: string): string | null {
++	const value = row[column];
++	if (value === null) return null;
++	if (typeof value !== "string") bad(table, column, "string | null", value);
++	return value;
++}
++
++/**
++ * `l0` 行 → `RawTurn`。
++ *
++ * 字段映射与旧版 `store.ts#l0From` 一致（`id` → `seq`、`created_at` → `at`、
++ * `timezone` → `timeZone`）。旧版 `l0` 的 `role` CHECK 只允许 user/assistant；
++ * 新领域类型另有 `tool`，三者都接受；其它值视为数据损坏而不是默认成 `user`。
++ */
++export function rawTurnFromRow(row: Record<string, unknown>): RawTurn {
++	const seq = intOf(row, "l0", "id");
++	if (seq < 0) bad("l0", "id", "non-negative integer", seq);
++	const sessionId = textOf(row, "l0", "session_id");
++	if (sessionId.trim().length === 0) bad("l0", "session_id", "non-empty string", sessionId);
++	const identityId = textOf(row, "l0", "identity_id");
++	if (identityId.trim().length === 0) bad("l0", "identity_id", "non-empty string", identityId);
++	const turn = intOf(row, "l0", "turn");
++	if (turn < 0) bad("l0", "turn", "non-negative integer", turn);
++	const role = textOf(row, "l0", "role");
++	if (!TURN_ROLES.has(role)) bad("l0", "role", "user | assistant | tool", role);
++	return {
++		identityId,
++		sessionId,
++		seq,
++		turn,
++		role: role as TurnRole,
++		text: textOf(row, "l0", "text"),
++		at: intOf(row, "l0", "created_at"),
++		timeZone: nullableTextOf(row, "l0", "timezone")
++	} as RawTurn;
++}
++
++/** `sessions` 行里的归属字段。旧库可能缺列，但 `identity_id` 始终存在。 */
++export function sessionOwnerFromRow(row: Record<string, unknown>): string {
++	const owner = textOf(row, "sessions", "identity_id");
++	if (owner.trim().length === 0) bad("sessions", "identity_id", "non-empty string", owner);
++	return owner;
++}
+diff --git a/next-src-6d11c44/src/infrastructure/storage/schema.ts b/next-src-6d11c44/src/infrastructure/storage/schema.ts
+new file mode 100644
+index 0000000..56e1bb3
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/storage/schema.ts
+@@ -0,0 +1,112 @@
++import type { DatabaseSync } from "node:sqlite";
++import { DataCorruption } from "../../domain/errors.js";
++
++/**
++ * schema 版本与结构画像（P1 只读兼容层）。
++ *
++ * 版本事实（来自旧版 `db.ts` 的迁移顺序，逐条可查）：
++ *   v1  初始结构（identities/sessions/l0/facts/events/preferences/...）
++ *   v2  facts.aliases / events.aliases
++ *   v3  facts.due_from
++ *   v4  facts.nudged_at / resolved_at / outcome
++ *   v5  facts.subject / attr / value（+ facts_slot 索引）
++ *   v6  l0_fts 回填（结构未变）
++ *   v7  facts.alias_tokens；facts_fts 改为四列
++ *   v8  l0_due、l0 组合索引
++ *   v9  l0_vocab（fts5vocab 只读视图）
++ *   v10 events.body；events_fts 改为四列
++ *   v11 arc_event / arc_tool / arc_l0
++ *   v12 arc_ref
++ *
++ * 旧版打开旧库时会就地 `migrate()` 升级到 v12——那是**写操作**，新版在 `P8`
++ * 之前一律不做。因此只读路径必须靠"结构画像"判断列/表是否存在，并按旧版
++ * `ensureColumn` 的默认值补齐缺失列（见 `rows.ts`）。
++ */
++export const SCHEMA_VERSION = 12;
++export const MIN_READABLE_SCHEMA_VERSION = 1;
++
++/** 只读兼容层接受的版本：1..12。高于 12 或 0 都拒绝（前者是未来库，后者未初始化）。 */
++export const READABLE_SCHEMA_VERSIONS: readonly number[] = Object.freeze(
++	Array.from({ length: SCHEMA_VERSION - MIN_READABLE_SCHEMA_VERSION + 1 }, (_, i) => MIN_READABLE_SCHEMA_VERSION + i)
++);
++
++/** 各表首次出现的 schema 版本（用于体检与兼容性解释）。 */
++export const TABLE_SINCE_VERSION: Readonly<Record<string, number>> = Object.freeze({
++	meta: 1,
++	identities: 1,
++	sessions: 1,
++	l0: 1,
++	facts: 1,
++	events: 1,
++	preferences: 1,
++	l0_due: 8,
++	arc_event: 11,
++	arc_tool: 11,
++	arc_l0: 11,
++	arc_ref: 12
++});
++
++/** `PRAGMA table_info(...)` 结果行的最小形状。 */
++interface TableInfoRow {
++	readonly name?: unknown;
++}
++
++const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
++
++export interface StorageSchema {
++	readonly userVersion: number;
++	/** 当前库里实际存在的普通表/虚拟表名（按字母序）。 */
++	readonly tables: readonly string[];
++	hasTable(table: string): boolean;
++	/** 表不存在时返回空数组（不抛错，便于旧版本兼容判断）。 */
++	columnsOf(table: string): readonly string[];
++	hasColumn(table: string, column: string): boolean;
++}
++
++function assertIdentifier(name: string): void {
++	if (!IDENTIFIER.test(name)) {
++		throw new DataCorruption("非法的表/列标识符", { name });
++	}
++}
++
++/**
++ * 读取结构画像（一次查询后缓存）。只能在只读连接上调用。
++ *
++ * 表/列名全部来自代码内常量；这里仍做标识符校验，避免未来某条路径把外部字符串
++ * 带进 `PRAGMA table_info(...)` 的字符串拼接。
++ */
++export function readStorageSchema(db: DatabaseSync, userVersion: number): StorageSchema {
++	const tableRows = db
++		.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name")
++		.all() as readonly { readonly name?: unknown }[];
++	const tables = tableRows
++		.map((row) => row.name)
++		.filter((name): name is string => typeof name === "string")
++		.sort();
++	const tableSet = new Set(tables);
++	const columnsCache = new Map<string, readonly string[]>();
++
++	const columnsOf = (table: string): readonly string[] => {
++		assertIdentifier(table);
++		const cached = columnsCache.get(table);
++		if (cached !== undefined) return cached;
++		if (!tableSet.has(table)) {
++			columnsCache.set(table, []);
++			return [];
++		}
++		const rows = db.prepare(`PRAGMA table_info(${table})`).all() as readonly TableInfoRow[];
++		const columns = rows
++			.map((row) => row.name)
++			.filter((name): name is string => typeof name === "string");
++		columnsCache.set(table, columns);
++		return columns;
++	};
++
++	return {
++		userVersion,
++		tables,
++		hasTable: (table) => tableSet.has(table),
++		columnsOf,
++		hasColumn: (table, column) => columnsOf(table).includes(column)
++	};
++}
+diff --git a/next-src-6d11c44/src/infrastructure/storage/sqlite-memory-repository.ts b/next-src-6d11c44/src/infrastructure/storage/sqlite-memory-repository.ts
+new file mode 100644
+index 0000000..4a57302
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/storage/sqlite-memory-repository.ts
+@@ -0,0 +1,202 @@
++import { DataCorruption, NotImplementedYet, Unauthorized } from "../../domain/errors.js";
++import { isTrustedScope, mayRead, type AccessScope } from "../../domain/access.js";
++import { toIdentityId, type IdentityId, type SessionId } from "../../domain/ids.js";
++import type { MemoryLayer, RawTurn } from "../../domain/types.js";
++import type {
++	AppendResult,
++	MemoryRepository,
++	RepositoryHealth
++} from "../../application/ports/memory-repository.js";
++import type { SqliteConnection } from "./connection.js";
++import { readStorageSchema, type StorageSchema } from "./schema.js";
++import { rawTurnFromRow, sessionOwnerFromRow } from "./rows.js";
++
++/**
++ * SQLite 只读仓储（P1）：实现 `MemoryRepository` 的读取方法。
++ *
++ * 边界：
++ *   - **只接受只读连接**（构造时检查），绝不拿写连接做"顺带的写"；
++ *   - `appendTurn` 仍抛 `NotImplementedYet`（写入路径属于 P3，且严禁写旧库 `G-02`）；
++ *   - 身份过滤在这里集中完成：调用方传 `AccessScope`，仓储负责：
++ *       1. scope 必须可信（`isTrustedScope`）；
++ *       2. scope 带了 sessionId 时必须等于目标 session（不支持"拿着 A 会话的
++ *          scope 去读 B 会话"）；
++ *       3. 通过 `sessions.identity_id` 找到会话真实归属，再走 `mayRead`；
++ *       4. 查询一律同时带 `session_id` 与归属 `identity_id` 双约束。
++ *     缺会话与无权读取返回同一个 `Unauthorized`（不泄露会话是否存在）。
++ *
++ * 旧库兼容：旧版本缺列/缺表由 `readStorageSchema` 探测；`countLayer` 对不存在的
++ * 表（例如 v7 库没有 `arc_event`）返回 0，而不是抛"no such table"。
++ */
++
++const READ_ONLY_TODO = [
++	"写入路径在 P3 落地；P1 只读层不得对旧库开写连接（G-02）",
++	"写入前仍需 SessionOwnership 校验与会话归属不可变/原子写方案（PR-03/PR-04）"
++] as const;
++
++const DERIVED_LAYER_TODO = [
++	"向量/关键词是派生索引，由各自的索引端口汇报行数与滞后量（VectorIndexStats / KeywordIndex）",
++	"不要在仓储层猜派生层行数：返回 0 会被误读为『索引不落后』"
++] as const;
++
++/** 由仓储直接计数的基础表层。派生层（vector/keyword）不在此表。 */
++const LAYER_TABLE: Readonly<Partial<Record<MemoryLayer, string>>> = Object.freeze({
++	l0: "l0",
++	fact: "facts",
++	event: "events",
++	archive: "arc_event",
++	doc: "loom_docs"
++});
++
++function assertLimit(limit: number): void {
++	if (!Number.isInteger(limit) || limit < 0) {
++		throw new DataCorruption("limit 必须是非负整数", { limit });
++	}
++}
++
++function assertSeqRange(fromSeq: number, toSeq: number): void {
++	if (!Number.isInteger(fromSeq) || fromSeq < 0 || !Number.isInteger(toSeq) || toSeq < 0) {
++		throw new DataCorruption("L0 区间端点必须是非负整数", { fromSeq, toSeq });
++	}
++	if (fromSeq > toSeq) {
++		throw new DataCorruption("L0 区间起点不能大于终点", { fromSeq, toSeq });
++	}
++}
++
++function countFromRow(row: unknown): number {
++	const value = row !== null && typeof row === "object" ? (row as Record<string, unknown>)["n"] : undefined;
++	if (typeof value !== "number" || !Number.isInteger(value)) {
++		throw new DataCorruption("计数查询返回了非整数结果");
++	}
++	return value;
++}
++
++export class SqliteMemoryRepository implements MemoryRepository {
++	readonly #connection: SqliteConnection;
++	readonly #schema: StorageSchema;
++
++	constructor(connection: SqliteConnection) {
++		if (!connection.readOnly) {
++			throw new DataCorruption("SqliteMemoryRepository 只接受只读连接（P1 禁止写旧库）");
++		}
++		this.#connection = connection;
++		this.#schema = readStorageSchema(connection.db, connection.schemaVersion);
++	}
++
++	async appendTurn(_turn: RawTurn): Promise<AppendResult> {
++		throw new NotImplementedYet("MemoryRepository.appendTurn", READ_ONLY_TODO);
++	}
++
++	async recentTurns(scope: AccessScope, sessionId: SessionId, limit: number): Promise<readonly RawTurn[]> {
++		assertLimit(limit);
++		const owner = this.#authorizeSession(scope, sessionId);
++		if (limit === 0) return [];
++		const rows = this.#connection.db
++			.prepare(
++				`SELECT id, session_id, identity_id, turn, role, text, created_at, timezone
++				 FROM l0
++				 WHERE session_id = ? AND identity_id = ?
++				 ORDER BY id DESC
++				 LIMIT ?`
++			)
++			.all(sessionId, owner, limit) as readonly Record<string, unknown>[];
++		/* 先按 id 倒序取最近 limit 条，再翻回时间正序（契约见端口注释）。 */
++		return rows.map(rawTurnFromRow).reverse();
++	}
++
++	async turnsBetween(
++		scope: AccessScope,
++		sessionId: SessionId,
++		fromSeq: number,
++		toSeq: number
++	): Promise<readonly RawTurn[]> {
++		assertSeqRange(fromSeq, toSeq);
++		const owner = this.#authorizeSession(scope, sessionId);
++		const expected = toSeq - fromSeq + 1;
++		const rows = this.#connection.db
++			.prepare(`SELECT * FROM l0 WHERE id >= ? AND id <= ? ORDER BY id ASC`)
++			.all(fromSeq, toSeq) as readonly Record<string, unknown>[];
++		/*
++		 * 完整性：区间内每个 id 必须存在，且每一行都属于目标会话与归属身份。
++		 * 缺行（被 purge）或混入其他会话/身份的行都按损坏拒绝，不返回短数组，
++		 * 也不在错误细节里暴露他人行的 id/身份。
++		 */
++		if (rows.length !== expected) {
++			throw new DataCorruption("L0 区间不完整：存在缺行", { fromSeq, toSeq, expected, actual: rows.length });
++		}
++		for (const row of rows) {
++			if (row["session_id"] !== sessionId || row["identity_id"] !== owner) {
++				throw new DataCorruption("L0 区间不完整：混入了不属于该会话的行", { fromSeq, toSeq });
++			}
++		}
++		return rows.map(rawTurnFromRow);
++	}
++
++	async countTurns(scope: AccessScope, sessionId: SessionId): Promise<number> {
++		const owner = this.#authorizeSession(scope, sessionId);
++		const row = this.#connection.db
++			.prepare("SELECT COUNT(*) AS n FROM l0 WHERE session_id = ? AND identity_id = ?")
++			.get(sessionId, owner);
++		return countFromRow(row);
++	}
++
++	async countLayer(scope: AccessScope, layer: MemoryLayer): Promise<number> {
++		if (!isTrustedScope(scope)) {
++			throw new Unauthorized("访问范围未经可信授权流程签发");
++		}
++		const table = LAYER_TABLE[layer];
++		if (table === undefined) {
++			throw new NotImplementedYet(`MemoryRepository.countLayer(${layer})`, DERIVED_LAYER_TODO);
++		}
++		if (!this.#schema.hasTable(table)) return 0;
++		const row = this.#connection.db
++			.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE identity_id = ?`)
++			.get(scope.identityId);
++		return countFromRow(row);
++	}
++
++	async health(): Promise<RepositoryHealth> {
++		try {
++			const row = this.#connection.db.prepare("SELECT 1 AS ok").get();
++			const ok = row !== null && typeof row === "object" && Number((row as Record<string, unknown>)["ok"]) === 1;
++			return ok
++				? { ok: true, detail: `sqlite readonly, schema v${this.#schema.userVersion}, tables ${this.#schema.tables.length}` }
++				: { ok: false, detail: "健康检查查询未返回预期结果" };
++		} catch (error) {
++			return { ok: false, detail: error instanceof Error ? error.message : "健康检查失败" };
++		}
++	}
++
++	/**
++	 * 读取授权：scope 可信 + 会话一致 + 会话存在 + 允许读取该归属身份。
++	 * 失败一律 `Unauthorized`（同一文案），不泄露会话是否存在或属于谁。
++	 */
++	#authorizeSession(scope: AccessScope, sessionId: SessionId): IdentityId {
++		if (!isTrustedScope(scope)) {
++			throw new Unauthorized("访问范围未经可信授权流程签发");
++		}
++		if (scope.sessionId !== null && scope.sessionId !== sessionId) {
++			throw new Unauthorized("没有读取该会话记忆的权限");
++		}
++		if (!this.#schema.hasTable("sessions")) {
++			throw new DataCorruption("sessions 表不存在，无法校验会话归属");
++		}
++		const row = this.#connection.db
++			.prepare("SELECT identity_id FROM sessions WHERE session_id = ?")
++			.get(sessionId);
++		if (row === undefined) {
++			throw new Unauthorized("没有读取该会话记忆的权限");
++		}
++		const rawOwner = sessionOwnerFromRow(row as Record<string, unknown>);
++		let owner: IdentityId;
++		try {
++			owner = toIdentityId(rawOwner);
++		} catch {
++			throw new DataCorruption("sessions.identity_id 非法", { sessionId });
++		}
++		if (!mayRead(scope, owner)) {
++			throw new Unauthorized("没有读取该会话记忆的权限");
++		}
++		return owner;
++	}
++}
+diff --git a/next-src-6d11c44/src/infrastructure/storage/sqlite-session-ownership.ts b/next-src-6d11c44/src/infrastructure/storage/sqlite-session-ownership.ts
+new file mode 100644
+index 0000000..65db451
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/storage/sqlite-session-ownership.ts
+@@ -0,0 +1,43 @@
++import { DataCorruption } from "../../domain/errors.js";
++import { toIdentityId, type IdentityId, type SessionId } from "../../domain/ids.js";
++import type { SessionOwnership } from "../../application/ports/memory-repository.js";
++import type { SqliteConnection } from "./connection.js";
++import { readStorageSchema, type StorageSchema } from "./schema.js";
++import { sessionOwnerFromRow } from "./rows.js";
++
++/**
++ * `sessions` 表的只读归属查询。
++ *
++ * 旧版会话归属可变（换绑在 `store.ts#upsertSession` 与 `roles.ts` merge 里，
++ * `A-01` 已裁定新版不允许）。本实现只读取当前行的 `identity_id`，并保留已知
++ * 缺口说明：`ownerOf` 与 `appendTurn` 无法原子（`PR-03`），写入路径落地时必须
++ * 在同一事务里复核归属或使归属不可变。
++ */
++export class SqliteSessionOwnership implements SessionOwnership {
++	readonly #connection: SqliteConnection;
++	readonly #schema: StorageSchema;
++
++	constructor(connection: SqliteConnection) {
++		if (!connection.readOnly) {
++			throw new DataCorruption("SqliteSessionOwnership 只接受只读连接");
++		}
++		this.#connection = connection;
++		this.#schema = readStorageSchema(connection.db, connection.schemaVersion);
++	}
++
++	async ownerOf(sessionId: SessionId): Promise<IdentityId | null> {
++		if (!this.#schema.hasTable("sessions")) {
++			throw new DataCorruption("sessions 表不存在，无法查询会话归属");
++		}
++		const row = this.#connection.db
++			.prepare("SELECT identity_id FROM sessions WHERE session_id = ?")
++			.get(sessionId);
++		if (row === undefined) return null;
++		const raw = sessionOwnerFromRow(row as Record<string, unknown>);
++		try {
++			return toIdentityId(raw);
++		} catch {
++			throw new DataCorruption("sessions.identity_id 非法", { sessionId });
++		}
++	}
++}
+diff --git a/next-src-6d11c44/test/architecture.test.mjs b/next-src-6d11c44/test/architecture.test.mjs
+index 26dc68d..2ae0e2f 100644
+--- a/next-src-6d11c44/test/architecture.test.mjs
++++ b/next-src-6d11c44/test/architecture.test.mjs
+@@ -1,6 +1,7 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+-import { readFileSync, readdirSync, statSync } from 'node:fs';
++import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
+ import { dirname, join } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { checkArchitecture } from '../tools/architecture.mjs';
+@@ -61,3 +62,35 @@ test('host 只经由 composition 进入业务层', () => {
+ 		assert.ok(!/application\/use-cases/.test(source), `${file} 绕过 composition 直接引了用例`);
+ 	}
+ });
++
++test('R7/R8 集中点：SQL 驱动只在 storage、配置 schema 只在 composition/config', () => {
++	const dir = mkdtempSync(join(tmpdir(), 'loom-arch-'));
++	try {
++		mkdirSync(join(dir, 'src', 'infrastructure', 'not-storage'), { recursive: true });
++		mkdirSync(join(dir, 'src', 'application'), { recursive: true });
++		mkdirSync(join(dir, 'src', 'domain'), { recursive: true });
++		writeFileSync(
++			join(dir, 'src', 'infrastructure', 'not-storage', 'leak.ts'),
++			"import { DatabaseSync } from 'node:sqlite';\nexport const x = DatabaseSync;\n"
++		);
++		writeFileSync(
++			join(dir, 'src', 'application', 'leak.ts'),
++			"import z from '@deepseek-ai/schemastery';\nexport const x = z;\n"
++		);
++		writeFileSync(
++			join(dir, 'src', 'domain', 'leak.ts'),
++			"import z from '@deepseek-ai/schemastery';\nexport const x = z;\n"
++		);
++		const result = checkArchitecture(dir);
++		assert.ok(
++			result.errors.some((line) => line.startsWith('R7') && line.includes('not-storage/leak.ts')),
++			'R7 必须拦住非 storage 目录的 node:sqlite 引用'
++		);
++		assert.ok(
++			result.errors.some((line) => line.startsWith('R8') && line.includes('application/leak.ts')),
++			'R8 必须拦住 composition/config.ts 之外的配置 schema 引用'
++		);
++	} finally {
++		rmSync(dir, { recursive: true, force: true });
++	}
++});
+diff --git a/next-src-6d11c44/test/sqlite.test.mjs b/next-src-6d11c44/test/sqlite.test.mjs
+index dc386ec..762a656 100644
+--- a/next-src-6d11c44/test/sqlite.test.mjs
++++ b/next-src-6d11c44/test/sqlite.test.mjs
+@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+ import { tmpdir } from 'node:os';
+ import { join } from 'node:path';
+ import { DatabaseSync } from 'node:sqlite';
+-import { openExistingDatabase } from '../dist/infrastructure/sqlite/connection.js';
++import { openExistingDatabase } from '../dist/infrastructure/storage/connection.js';
+ 
+ /** 造一个只含 user_version 的临时库，模拟"用户已有的旧库"。 */
+ function makeDatabase(dir, version) {
+diff --git a/next-src-6d11c44/test/storage.test.mjs b/next-src-6d11c44/test/storage.test.mjs
+new file mode 100644
+index 0000000..bbb0a06
+--- /dev/null
++++ b/next-src-6d11c44/test/storage.test.mjs
+@@ -0,0 +1,332 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createHash } from 'node:crypto';
++import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { DatabaseSync } from 'node:sqlite';
++import { createLoomNext, defaultLoomConfig, silentLogger } from '../dist/index.js';
++import { contextAuthorizer } from '../dist/application/ports/authorizer.js';
++import { openExistingDatabase } from '../dist/infrastructure/storage/connection.js';
++import {
++	READABLE_SCHEMA_VERSIONS,
++	readStorageSchema
++} from '../dist/infrastructure/storage/schema.js';
++import { SqliteMemoryRepository } from '../dist/infrastructure/storage/sqlite-memory-repository.js';
++import { SqliteSessionOwnership } from '../dist/infrastructure/storage/sqlite-session-ownership.js';
++
++const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
++const FIXTURE = join(ROOT, '..', 'snapshot', 'fixture', 'base.db');
++
++const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
++
++function scopeOf(subject, sessionId, isMaster = false) {
++	return contextAuthorizer().resolve({ subject, sessionId, isMaster, source: 'test:p1' });
++}
++
++function withFixtureCopy(fn) {
++	const dir = mkdtempSync(join(tmpdir(), 'loom-p1-'));
++	const path = join(dir, 'memory.db');
++	copyFileSync(FIXTURE, path);
++	return Promise.resolve()
++		.then(() => fn({ dir, path }))
++		.finally(() => rmSync(dir, { recursive: true, force: true }));
++}
++
++function makeDb(path, version, statements = 'CREATE TABLE probe (id INTEGER PRIMARY KEY, text TEXT)') {
++	const db = new DatabaseSync(path);
++	try {
++		db.exec(statements);
++		db.exec(`PRAGMA user_version = ${version}`);
++	} finally {
++		db.close();
++	}
++}
++
++test('版本闸门：只读兼容层接受 v1–v12，拒绝 v0/v13/缺失，且不改写版本', () => {
++	assert.deepEqual([...READABLE_SCHEMA_VERSIONS], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
++	const dir = mkdtempSync(join(tmpdir(), 'loom-p1-'));
++	try {
++		for (const version of READABLE_SCHEMA_VERSIONS) {
++			const path = join(dir, `v${version}.db`);
++			makeDb(path, version);
++			const connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
++			assert.equal(connection.schemaVersion, version);
++			assert.equal(connection.readOnly, true);
++			connection.close();
++			const probe = new DatabaseSync(path, { readOnly: true });
++			assert.equal(Number(probe.prepare('PRAGMA user_version').get().user_version), version, '打开不得改版本');
++			probe.close();
++		}
++		for (const version of [0, 13]) {
++			const path = join(dir, `bad-v${version}.db`);
++			makeDb(path, version);
++			const before = sha256File(path);
++			assert.throws(
++				() => openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS }),
++				(error) => error.code === 'data-corruption' && error.details.schemaVersion === version
++			);
++			assert.equal(sha256File(path), before, '拒绝打开不得写盘（版本头/日志模式均不变）');
++		}
++		const missing = join(dir, 'missing.db');
++		assert.throws(
++			() => openExistingDatabase({ path: missing, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS }),
++			(error) => error.code === 'data-corruption'
++		);
++		assert.equal(existsSync(missing), false, '绝不能创建新库');
++	} finally {
++		rmSync(dir, { recursive: true, force: true });
++	}
++});
++
++test('只读连接：query_only 生效、写操作被驱动拒绝、fixture 字节不变', async () => {
++	const fixtureBefore = sha256File(FIXTURE);
++	await withFixtureCopy(async ({ path }) => {
++		const copyBefore = sha256File(path);
++		const connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
++		try {
++			assert.equal(connection.schemaVersion, 12);
++			assert.equal(Number(connection.db.prepare('PRAGMA query_only').get().query_only), 1);
++			assert.throws(() => connection.db.exec("INSERT INTO meta (key, value) VALUES ('x', 'y')"));
++			assert.throws(() => connection.db.exec('CREATE TABLE nope (id INTEGER)'));
++			assert.throws(() => connection.db.exec('PRAGMA user_version = 13'));
++			assert.equal(Number(connection.db.prepare('PRAGMA user_version').get().user_version), 12);
++		} finally {
++			connection.close();
++		}
++		assert.equal(sha256File(path), copyBefore, '只读打开/拒绝写入后副本字节不变');
++	});
++	assert.equal(sha256File(FIXTURE), fixtureBefore, 'fixture 原件不得被改动');
++});
++
++test('仓储读取路径：L0 行逐字段映射与旧版 l0From 一致（fixture 副本）', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		const connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
++		try {
++			const repo = new SqliteMemoryRepository(connection);
++			const master = scopeOf('master', 's-master', true);
++
++			const recent = await repo.recentTurns(master, 's-master', 3);
++			assert.deepEqual(recent.map((turn) => turn.seq), [8, 19, 20], '倒序取 3 条后翻回正序');
++			assert.deepEqual(recent[0], {
++				identityId: 'master',
++				sessionId: 's-master',
++				seq: 8,
++				turn: 4,
++				role: 'assistant',
++				text: '记下了：健身年卡续费两千八。',
++				at: 1768269620000,
++				timeZone: 'Asia/Shanghai'
++			});
++			assert.deepEqual(await repo.recentTurns(master, 's-master', 0), []);
++
++			const range = await repo.turnsBetween(master, 's-master', 1, 2);
++			assert.deepEqual(range, [
++				{
++					identityId: 'master',
++					sessionId: 's-master',
++					seq: 1,
++					turn: 1,
++					role: 'user',
++					text: '我下周要去杭州出差三天，住在西湖边。',
++					at: 1768006800000,
++					timeZone: 'Asia/Shanghai'
++				},
++				{
++					identityId: 'master',
++					sessionId: 's-master',
++					seq: 2,
++					turn: 1,
++					role: 'assistant',
++					text: '好的，记下了：杭州出差三天，住西湖边。',
++					at: 1768006830000,
++					timeZone: 'Asia/Shanghai'
++				}
++			]);
++
++			/* master 无 session 绑定的 scope：可跨会话读，但返回行仍只带归属身份的行。 */
++			const masterAnySession = scopeOf('master', null, true);
++			const linRecent = await repo.recentTurns(masterAnySession, 's-lin', 1);
++			assert.deepEqual(linRecent.map((turn) => turn.seq), [12]);
++			assert.equal(linRecent[0].identityId, 'id-lin');
++			assert.equal(linRecent[0].text, '周六爬宝石山，记下了。');
++
++			assert.equal(await repo.countTurns(master, 's-master'), 10);
++			const lin = scopeOf('id-lin', 's-lin');
++			assert.equal(await repo.countTurns(lin, 's-lin'), 4);
++			assert.equal((await repo.turnsBetween(lin, 's-lin', 9, 12)).length, 4);
++
++			assert.equal(await repo.countLayer(master, 'l0'), 12);
++			assert.equal(await repo.countLayer(master, 'fact'), 10);
++			assert.equal(await repo.countLayer(master, 'event'), 5);
++			assert.equal(await repo.countLayer(master, 'archive'), 6);
++			assert.equal(await repo.countLayer(master, 'doc'), 2);
++			assert.equal(await repo.countLayer(lin, 'fact'), 2);
++			assert.equal(await repo.countLayer(lin, 'event'), 2);
++			assert.equal(await repo.countLayer(lin, 'archive'), 0);
++			assert.equal(await repo.countLayer(lin, 'doc'), 0);
++			await assert.rejects(repo.countLayer(master, 'keyword'), (error) => error.code === 'not-implemented');
++			await assert.rejects(repo.countLayer(master, 'vector'), (error) => error.code === 'not-implemented');
++
++			const health = await repo.health();
++			assert.equal(health.ok, true);
++			assert.match(health.detail, /schema v12/);
++
++			await assert.rejects(repo.appendTurn({}), (error) => error.code === 'not-implemented');
++		} finally {
++			connection.close();
++		}
++	});
++});
++
++test('仓储身份隔离：区间完整性、跨身份/跨会话/未签发 scope 全部 fail closed', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		const connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
++		try {
++			const repo = new SqliteMemoryRepository(connection);
++			const master = scopeOf('master', 's-master', true);
++			const linOnLin = scopeOf('id-lin', 's-lin');
++			const masterAnySession = scopeOf('master', null, true);
++
++			/* 1..20 跨了 s-lin/s-mixed/s-wu 的行：完整性必须拒绝，而不返回混合行。 */
++			await assert.rejects(repo.turnsBetween(master, 's-master', 1, 20), (error) => error.code === 'data-corruption');
++			/* 区间 [1,2] 对 s-lin 而言全是外会话行：拒绝。 */
++			await assert.rejects(repo.turnsBetween(linOnLin, 's-lin', 1, 2), (error) => error.code === 'data-corruption');
++			/* 越界/反向/非整数端点。 */
++			await assert.rejects(repo.turnsBetween(master, 's-master', 5, 4), (error) => error.code === 'data-corruption');
++			await assert.rejects(repo.turnsBetween(master, 's-master', 1.5, 2), (error) => error.code === 'data-corruption');
++			await assert.rejects(repo.recentTurns(master, 's-master', -1), (error) => error.code === 'data-corruption');
++			/* 不存在的 id 区间（缺口）。 */
++			await assert.rejects(repo.turnsBetween(master, 's-master', 1, 1000), (error) => error.code === 'data-corruption');
++
++			/* 非 master 读别人的会话 / 普通 scope 读他人会话。 */
++			await assert.rejects(repo.recentTurns(linOnLin, 's-master', 5), (error) => error.code === 'unauthorized');
++			await assert.rejects(repo.recentTurns(scopeOf('id-lin', null, false), 's-master', 5), (error) => error.code === 'unauthorized');
++			/* 带 session 绑定的 master scope 也不能拿 A 会话的 scope 读 B 会话。 */
++			await assert.rejects(repo.recentTurns(master, 's-lin', 5), (error) => error.code === 'unauthorized');
++			/* 未签发 scope（字面量）一律拒绝。 */
++			const forged = { identityId: 'master', sessionId: 's-master', isMaster: true, source: 'forged' };
++			await assert.rejects(repo.recentTurns(forged, 's-master', 5), (error) => error.code === 'unauthorized');
++			await assert.rejects(repo.countLayer(forged, 'l0'), (error) => error.code === 'unauthorized');
++			/* 不存在的会话与无权一样返回 Unauthorized（不泄露存在性）。 */
++			await assert.rejects(repo.recentTurns(masterAnySession, 's-nope', 5), (error) => error.code === 'unauthorized');
++
++			/* 混合会话 s-mixed：master 只看到自己的两行，不返回 id-lin 的行。 */
++			const mixed = await repo.recentTurns(masterAnySession, 's-mixed', 10);
++			assert.deepEqual(mixed.map((turn) => turn.seq), [15, 16]);
++			assert.ok(mixed.every((turn) => turn.identityId === 'master'));
++			assert.equal(await repo.countTurns(masterAnySession, 's-mixed'), 2);
++
++			const ownership = new SqliteSessionOwnership(connection);
++			assert.equal(await ownership.ownerOf('s-master'), 'master');
++			assert.equal(await ownership.ownerOf('s-lin'), 'id-lin');
++			assert.equal(await ownership.ownerOf('s-mixed'), 'master');
++			assert.equal(await ownership.ownerOf('s-nope'), null);
++		} finally {
++			connection.close();
++		}
++	});
++});
++
++test('旧 schema（v7，缺表/缺列）：只读打开并按画像兼容读取', async () => {
++	const dir = mkdtempSync(join(tmpdir(), 'loom-p1-old-'));
++	const path = join(dir, 'old.db');
++	try {
++		makeDb(
++			path,
++			7,
++			`
++			CREATE TABLE sessions (session_id TEXT PRIMARY KEY, identity_id TEXT NOT NULL);
++			CREATE TABLE l0 (
++				id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, identity_id TEXT NOT NULL,
++				turn INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL,
++				created_at INTEGER NOT NULL, timezone TEXT
++			);
++			CREATE TABLE facts (id INTEGER PRIMARY KEY, identity_id TEXT NOT NULL, text TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '');
++			INSERT INTO sessions VALUES ('s-old', 'old-master');
++			INSERT INTO l0 VALUES (1, 's-old', 'old-master', 1, 'user', '旧库原话', 1768006800000, NULL);
++			INSERT INTO facts VALUES (1, 'old-master', '旧事实', '');
++			`
++		);
++		const connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
++		try {
++			const schema = readStorageSchema(connection.db, connection.schemaVersion);
++			assert.equal(schema.hasTable('facts'), true);
++			assert.equal(schema.hasTable('arc_event'), false, 'v7 没有 arc_event');
++			assert.equal(schema.hasColumn('facts', 'alias_tokens'), false, 'v7 之前没有 alias_tokens');
++			assert.equal(schema.hasColumn('facts', 'aliases'), false);
++
++			const repo = new SqliteMemoryRepository(connection);
++			const scope = scopeOf('old-master', 's-old');
++			const turns = await repo.recentTurns(scope, 's-old', 5);
++			assert.deepEqual(turns, [
++				{
++					identityId: 'old-master',
++					sessionId: 's-old',
++					seq: 1,
++					turn: 1,
++					role: 'user',
++					text: '旧库原话',
++					at: 1768006800000,
++					timeZone: null
++				}
++			]);
++			assert.equal(await repo.countLayer(scope, 'fact'), 1);
++			assert.equal(await repo.countLayer(scope, 'event'), 0, '缺表按 0 而不是 no such table');
++			assert.equal(await repo.countLayer(scope, 'archive'), 0);
++			assert.equal(await repo.countLayer(scope, 'doc'), 0);
++			assert.equal((await repo.health()).ok, true);
++		} finally {
++			connection.close();
++		}
++	} finally {
++		rmSync(dir, { recursive: true, force: true });
++	}
++});
++
++test('装配：sqlite-readonly 模式接入真实只读仓储与会话归属，dispose 关闭连接', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		const loom = createLoomNext(
++			{ ...defaultLoomConfig(), storage: { mode: 'sqlite-readonly', path } },
++			{ logger: silentLogger }
++		);
++		return (async () => {
++			try {
++				assert.ok(loom.connection, '应打开只读连接');
++				assert.equal(loom.connection.readOnly, true);
++				assert.equal(loom.connection.schemaVersion, 12);
++				assert.equal(loom.services.repository instanceof SqliteMemoryRepository, true);
++				assert.equal(loom.services.sessionOwnership instanceof SqliteSessionOwnership, true);
++				assert.equal((await loom.services.repository.health()).ok, true);
++				assert.equal(await loom.services.sessionOwnership.ownerOf('s-lin'), 'id-lin');
++				const master = scopeOf('master', 's-master', true);
++				assert.equal((await loom.services.repository.recentTurns(master, 's-master', 1)).length, 1);
++			} finally {
++				await loom.dispose();
++			}
++			assert.throws(() => loom.connection.db.prepare('SELECT 1').get(), 'dispose 后连接必须已关闭');
++			assert.equal(existsSync(path), true, '关闭不应删除库文件');
++		})();
++	});
++});
++
++test('装配：sqlite-readonly 模式拒绝未来版本库（v13），不提供半开状态', async () => {
++	const dir = mkdtempSync(join(tmpdir(), 'loom-p1-v13-'));
++	const path = join(dir, 'future.db');
++	try {
++		makeDb(path, 13, 'CREATE TABLE probe (id INTEGER PRIMARY KEY); INSERT INTO probe VALUES (1);');
++		const before = sha256File(path);
++		assert.throws(
++			() =>
++				createLoomNext(
++					{ ...defaultLoomConfig(), storage: { mode: 'sqlite-readonly', path } },
++					{ logger: silentLogger }
++				),
++			(error) => error.code === 'data-corruption' && error.details.schemaVersion === 13
++		);
++		assert.equal(sha256File(path), before);
++	} finally {
++		rmSync(dir, { recursive: true, force: true });
++	}
++});
+diff --git a/next-src-6d11c44/tools/architecture.mjs b/next-src-6d11c44/tools/architecture.mjs
+index 860e497..c970ab9 100644
+--- a/next-src-6d11c44/tools/architecture.mjs
++++ b/next-src-6d11c44/tools/architecture.mjs
+@@ -6,12 +6,15 @@
+  * 新骨架是真 ESM，因此可以把"谁能依赖谁"写成机器可判的规则。
+  *
+  * 规则：
+- *   R1 依赖只向下：domain ← application ← infrastructure ← composition ← host
++ *   R1 依赖只向下：domain ← application ← infrastructure ← surface ← composition ← host
++ *      （entry = src/index.ts，只是公开导出面，不承载逻辑）
+  *   R2 domain 不得依赖 node: 与任何外部包（纯业务）
+  *   R3 application 不得依赖 node: / 外部包（除了 type-only 的宿主类型——本批没有）
+- *   R4 infrastructure 不得依赖 host
++ *   R4 infrastructure 不得依赖 surface / host
+  *   R5 无循环依赖
+- *   R6 只有 composition 可以同时见到三层
++ *   R6 只有 composition 可以同时见到四层（application / infrastructure / domain / surface）
++ *   R7 只有 infrastructure/storage 可以 import `node:sqlite`（SQL 出口唯一）
++ *   R8 只有 composition/config.ts 可以 import 配置 schema 库（配置 schema 集中）
+  *
+  * 用法：node next/tools/architecture.mjs
+  * 也可作为模块导入：checkArchitecture(rootDir) → { ok, errors, edges }
+@@ -20,7 +23,9 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
+ import { dirname, join, relative, resolve } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ 
+-const LAYERS = ['domain', 'application', 'infrastructure', 'composition', 'host'];
++const LAYERS = ['domain', 'application', 'infrastructure', 'surface', 'composition', 'host'];
++const STORAGE_PREFIX = 'src/infrastructure/storage/';
++const CONFIG_SCHEMA_FILE = 'src/composition/config.ts';
+ 
+ /** 层号：越小越底层。同层内部允许互相依赖，跨层只允许依赖更小的层号。 */
+ function layerOf(relPath) {
+@@ -34,7 +39,7 @@ function layerOf(relPath) {
+ 	return 'entry';
+ }
+ 
+-const RANK = { domain: 0, application: 1, infrastructure: 2, composition: 3, host: 4, entry: 5 };
++const RANK = { domain: 0, application: 1, infrastructure: 2, surface: 3, composition: 4, host: 5, entry: 6 };
+ 
+ function walkTs(dir, out = []) {
+ 	for (const entry of readdirSync(dir)) {
+@@ -70,6 +75,13 @@ export function checkArchitecture(rootDir = join(dirname(fileURLToPath(import.me
+ 		const source = readFileSync(join(rootDir, file), 'utf8');
+ 		const fromLayer = layerOf(file);
+ 		for (const spec of specifiersOf(source)) {
++			/* R7 / R8：跨层资源集中点（外部模块也一并检查）。 */
++			if (spec === 'node:sqlite' && !file.startsWith(STORAGE_PREFIX)) {
++				errors.push(`R7 ${file}: 只有 ${STORAGE_PREFIX} 可以依赖 node:sqlite`);
++			}
++			if (spec === '@deepseek-ai/schemastery' && file !== CONFIG_SCHEMA_FILE) {
++				errors.push(`R8 ${file}: 配置 schema 只能在 ${CONFIG_SCHEMA_FILE} 定义（唯一来源）`);
++			}
+ 			if (!spec.startsWith('.')) {
+ 				/* R2 / R3：底层不得依赖运行时外部包。type-only 的宿主类型也一并禁止。 */
+ 				const isNode = spec.startsWith('node:');
+@@ -89,12 +101,15 @@ export function checkArchitecture(rootDir = join(dirname(fileURLToPath(import.me
+ 			if (RANK[toLayer] > RANK[fromLayer]) {
+ 				errors.push(`R1 ${file} (${fromLayer}) 依赖上层 ${relTarget} (${toLayer})`);
+ 			}
+-			if (fromLayer === 'infrastructure' && toLayer === 'host') {
+-				errors.push(`R4 ${file}: infrastructure 不得依赖 host`);
++			if (fromLayer === 'infrastructure' && (toLayer === 'surface' || toLayer === 'host')) {
++				errors.push(`R4 ${file}: infrastructure 不得依赖 ${toLayer}`);
+ 			}
+ 			if (fromLayer === 'application' && toLayer === 'infrastructure') {
+ 				errors.push(`R1 ${file}: application 不得直接依赖 infrastructure`);
+ 			}
++			if (fromLayer === 'surface' && toLayer === 'infrastructure') {
++				errors.push(`R1 ${file}: surface（工具/协议）不得直接依赖 infrastructure，只能经端口/用例`);
++			}
+ 		}
+ 	}
+ 

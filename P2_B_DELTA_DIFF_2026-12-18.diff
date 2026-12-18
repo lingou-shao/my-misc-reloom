@@ -1,0 +1,2334 @@
+diff --git a/next-src-6d11c44/ARCHITECTURE.md b/next-src-6d11c44/ARCHITECTURE.md
+index 5be79f9..bdfde42 100644
+--- a/next-src-6d11c44/ARCHITECTURE.md
++++ b/next-src-6d11c44/ARCHITECTURE.md
+@@ -1,4 +1,4 @@
+-# 新版模块架构（P1 基线 + P2-A 阀门核心）
++# 新版模块架构（P1 基线 + P2-A 阀门核心 + P2-B 只读通道/证据读取/装配）
+ 
+ > 目标：可维护、按职责分块、入口只做装配；依赖方向由 `tools/architecture.mjs` 机器检查（R1–R8）。
+ > 本文件随批次更新；未实现的能力明确标为「未实现」，不以空壳占位。
+@@ -33,20 +33,29 @@ src/
+     use-cases/
+       record-turn.ts               记录一轮（已实现，含授权/审计/归属校验）
+       recall.ts                    检索用例（契约 + 待办清单；P2–P4 实现）
+-      compile-context.ts           编译记忆上下文（通道→卡→选→渲染；P2-A 已实现，未接宿主）
++      compile-context.ts           编译记忆上下文（通道→卡→选→渲染；P2-A 用例、P2-B 已接只读存储）
+   infrastructure/                  适配器实现（可依赖 node:/外部包）
+     storage/                       SQLite 唯一出口（只有本目录可 import node:sqlite）
+       connection.ts                只读打开已存在库；不创建、不迁移、query_only
+       schema.ts                    版本闸门（可读 v1–v12）与结构画像
+       rows.ts                      行 → 领域对象校验映射（缺列按旧迁移默认兼容）
++      scope-guard.ts               [P2-B] 只读检索/物化共用授权闸门（可信 scope → 会话归属/可读身份）
+       sqlite-memory-repository.ts  MemoryRepository 只读实现（P1）
+       sqlite-session-ownership.ts  sessions.identity_id 只读查询
++      recall-store.ts              [P2-B] 只读检索查询层（四张 FTS 的 BM25、实体成员扫描、到期数值扫描）
++      evidence-reader.ts           [P2-B] v12 证据卡物化（facts/events/preferences/l0/doc + sourceTurns/簇键）
++    retrieval/                     [P2-B] 召回通道（不写 SQL，消费只读召回索引端口）
++      recall-index.ts              RecallIndex 最小接口形状（SqliteRecallStore 结构化实现）
++      fts-query.ts                 FTS5 表达式编译（严格 AND / 宽松 OR、引号转义、截断上限）
++      lexical-channel.ts           词法通道 `lexical`（四层 FTS；严格命中<3 时放宽+0.25 包含度守卫）
++      structured-due-channel.ts    到期通道 `due`（不看查询词；overdue/dueNow/upcoming/open 分类）
++      entity-aggregate-channel.ts  实体/聚合通道 `entity`（token 成员扫描；聚合全量/普通限量）
+     time/                          时间实现（SystemClock；业务时区/日期策略后续批次补齐）
+     logging/                       日志与审计内存实现（统一脱敏）
+     queue/                         后台任务队列（InMemoryTaskQueue）
+     tokens/                       [P2-A] HeuristicTokenCounter（保守上界估算，待网关 usage 校准）
+     embedding/ llm/                Unconfigured 失败实现（fail closed）
+-    placeholder/                   未实现能力的 NotImplementedYet 占位（如实报告未实现）
++    placeholder/                   未实现能力的 NotImplementedYet 占位 + `UnavailableMemoryContext`（无库 fail-closed）
+   surface/                         对外交互面（工具 / 协议）；只能依赖 application + domain
+     tools/                         [未实现] 17 个 memory_* 工具（P6）
+     protocol/                      [未实现] 5 个提示词块 / 文本协议（P4/P6）
+@@ -63,8 +72,6 @@ src/
+ 
+ | 目录 | 内容 | 阶段 |
+ |---|---|---|
+-| `src/infrastructure/retrieval/` | 词法/到期/实体聚合通道、FTS 表达式编译、BM25 打分 | P2-B |
+-| `src/infrastructure/storage/evidence-reader.ts` | v12 只读证据卡物化（facts/events/preferences/persona/l0 + sourceTurns） | P2-B |
+ | `src/infrastructure/llm/`（真实实现） | 宿主 LLM 适配 | P4/P6 |
+ | `src/surface/tools/`、`src/surface/protocol/` | 17 工具、5 提示块与协议渲染 | P4/P6 |
+ | `src/infrastructure/time/`（业务部分） | 本地日期/节日/相对时间解析（旧 `time.ts`） | P4 |
+@@ -96,9 +103,10 @@ src/
+ ## 4. 当前能力状态（2026-12-18）
+ 
+ - 已实现：`recordTurn` 用例、运行时生命周期、内存队列、日志脱敏、只读 SQLite 存储兼容层（v1–v12 版本闸门、结构画像、L0 读取仓储、会话归属查询）、容器按 `storage.mode=sqlite-readonly` 接线真实只读仓储。
+-- 已实现（P2-A，纯逻辑、未接宿主）：记忆上下文编译器阀门——`domain/evidence.ts`、`application/context/{plan-query,select-evidence,render-memory}.ts`、`application/use-cases/compile-context.ts`、`infrastructure/tokens/heuristic-token-counter.ts`；端口 `recall-channel` / `evidence-reader` / `token-counter`。单测 `test/valve.test.mjs`。尚未有任何真实通道/证据读取器（P2-B）与基准适配器（P2-C）。
++- 已实现（P2-A，纯逻辑）：记忆上下文编译器阀门——`domain/evidence.ts`、`application/context/{plan-query,select-evidence,render-memory}.ts`、`application/use-cases/compile-context.ts`、`infrastructure/tokens/heuristic-token-counter.ts`；端口 `recall-channel` / `evidence-reader` / `token-counter`。单测 `test/valve.test.mjs`。
++- 已实现（P2-B，只读存储接线）：`storage/{scope-guard,recall-store,evidence-reader}.ts` + `retrieval/{fts-query,lexical-channel,structured-due-channel,entity-aggregate-channel,recall-index}.ts`；`LoomServices.memoryContext` 由容器按 `storage.mode=sqlite-readonly` 装配（`lexical` / `due` / `entity` 三通道 + 只读证据读取 + 最近对话；`memoryContext.maxPromptTokens` 配置默认 2000、schema 与 `createMemoryContextService` 双重硬顶 2100）；未打开可读库时为 `UnavailableMemoryContext`（抛 `Unavailable`）。单测 `test/retrieval.test.mjs`。基准适配器（P2-C）与宿主提示块（P4）未接。
+ - 契约/占位：`recall`、关键词/向量索引、Ranker、Embedding、LLM（均 `NotImplementedYet` / `Unavailable`，不得返回空结果伪装成功）。
+-- 未实现：P2-B 词法/到期/聚合通道与 v12 证据读取、P3 写入与整理、P4 宿主提示块接线、P5 归档与人设/身份、P6 工具/协议/宿主认证、P8 v13 迁移。
++- 未实现：P2-C 仓外基准适配器与 dev 读数（按 `R-08` 决定语义通道）、P3 写入与整理（含 `duePrecision`）、P4 宿主提示块接线、P5 归档与人设/身份、P6 工具/协议/宿主认证、P8 v13 迁移。
+ - 约束：`G-02` 在 v13 迁移前旧库只读；任何写入路径不得在本阶段接入。
+ 
+ ## 5. 新增能力时怎么做
+diff --git a/next-src-6d11c44/src/application/context/plan-query.ts b/next-src-6d11c44/src/application/context/plan-query.ts
+index 2ae942a..e4b0b8b 100644
+--- a/next-src-6d11c44/src/application/context/plan-query.ts
++++ b/next-src-6d11c44/src/application/context/plan-query.ts
+@@ -19,12 +19,13 @@ const LATIN_OR_NUMBER = /[A-Za-z][A-Za-z0-9._'-]*|\d+(?:[.:/-]\d+)*/g;
+  * 高频虚词字：含这些字的二元组不进入关键词（避免「你还记得吗」把预算拉满）。
+  * 单字查询仍保留（如「辣」）。
+  *
+- * 只收**不会稳定出现在实词内部**的字：`过 / 会 / 能 / 还 / 个` 等故意不在表内——
+- * 否则「过敏」「会议」「能力」「还是」「个人」这类关键词会被误杀（实测：
+- * 把「过」当虚词字会让「我对什么过敏」抽不出任何关键词）。
++ * 只收**不会稳定出现在实词内部**的字：`过 / 会 / 能 / 还 / 个 / 看` 等故意不在表内——
++ * 否则「过敏」「会议」「能力」「还是」「个人」「看房/看病」这类关键词会被误杀
++ * （实测：把「过」当虚词字会让「我对什么过敏」抽不出任何关键词；把「看」当虚词
++ * 字会让「去看房」抽不出「看房」，词法通道只能靠别的词碰运气）。
+  */
+ const STOP_CHARS = new Set(
+-	"我你他她它的了是吗呢吧啊呀哦嘛和与就也都很这那哪什么怎样请告诉说看哈嗯额在有不没".split("")
++	"我你他她它的了是吗呢吧啊呀哦嘛和与就也都很这那哪什么怎样请告诉说哈嗯额在有不没".split("")
+ );
+ 
+ const TEMPORAL_RE =
+diff --git a/next-src-6d11c44/src/application/ports/evidence-reader.ts b/next-src-6d11c44/src/application/ports/evidence-reader.ts
+index 24c35a6..50daa85 100644
+--- a/next-src-6d11c44/src/application/ports/evidence-reader.ts
++++ b/next-src-6d11c44/src/application/ports/evidence-reader.ts
+@@ -14,7 +14,19 @@ import type { LayerRef, RawTurn } from "../../domain/types.js";
+  *   - `recentTurns` 只返回当前可见（≤ 调用方传入的可见上界）的最近轮次。
+  *     v0 契约先按「最近 N 条」取；基准适配层负责在可见轮次边界内调用。
+  */
++export interface EvidenceReadOptions {
++	/**
++	 * 「现在」（epoch ms）。给出时由读取实现派生 `flags.dueToday` / `flags.overdue`
++	 * 等依赖当前时刻的标志；不给出时只填静态字段（`time.dueAt` 等）。
++	 */
++	readonly now?: number;
++}
++
+ export interface EvidenceReader {
+-	loadCards(scope: AccessScope, refs: readonly LayerRef[]): Promise<readonly EvidenceCard[]>;
++	loadCards(
++		scope: AccessScope,
++		refs: readonly LayerRef[],
++		options?: EvidenceReadOptions
++	): Promise<readonly EvidenceCard[]>;
+ 	recentTurns(scope: AccessScope, sessionId: SessionId, limit: number): Promise<readonly RawTurn[]>;
+ }
+diff --git a/next-src-6d11c44/src/application/services.ts b/next-src-6d11c44/src/application/services.ts
+index 0dfc778..cd1f7a7 100644
+--- a/next-src-6d11c44/src/application/services.ts
++++ b/next-src-6d11c44/src/application/services.ts
+@@ -11,6 +11,7 @@ import type { MemoryRepository, SessionOwnership } from "./ports/memory-reposito
+ import type { Ranker } from "./ports/ranker.js";
+ import type { TaskQueue } from "./ports/task-queue.js";
+ import type { VectorIndex } from "./ports/vector-index.js";
++import type { MemoryContextService } from "./use-cases/compile-context.js";
+ 
+ /**
+  * 装配后的服务集合。这是 Application 层对外的**全部**依赖面。
+@@ -32,6 +33,11 @@ export interface LoomServices {
+ 	readonly llm: LanguageModel;
+ 	readonly queue: TaskQueue;
+ 	readonly ranker: Ranker;
++	/**
++	 * 记忆上下文编译器（P2-A/P2-B）：只读库 + 词法/到期/实体聚合通道 + 最近对话。
++	 * 未配置可读库（`storage.mode=none`）时为 fail-closed 实现（抛 `Unavailable`）。
++	 */
++	readonly memoryContext: MemoryContextService;
+ }
+ 
+ /** 一次调用所需的上下文：scope 必须来自 `Authorizer`，不得由调用方构造。 */
+diff --git a/next-src-6d11c44/src/application/use-cases/compile-context.ts b/next-src-6d11c44/src/application/use-cases/compile-context.ts
+index 5343dec..47ab655 100644
+--- a/next-src-6d11c44/src/application/use-cases/compile-context.ts
++++ b/next-src-6d11c44/src/application/use-cases/compile-context.ts
+@@ -207,6 +207,8 @@ export async function compileMemoryContext(
+ 				});
+ 				return { name: channel.name, hits };
+ 			} catch (error) {
++				/* 授权失败是安全事件：fail closed，不吞成降级空结果。 */
++				if (error instanceof Unauthorized) throw error;
+ 				degraded.push(`channel:${channel.name}:${errorTag(error)}`);
+ 				return { name: channel.name, hits: [] };
+ 			}
+@@ -250,7 +252,7 @@ export async function compileMemoryContext(
+ 	let cards: EvidenceCard[] = [];
+ 	if (refs.length > 0) {
+ 		try {
+-			const loaded = await deps.reader.loadCards(request.scope, refs);
++			const loaded = await deps.reader.loadCards(request.scope, refs, { now: request.now });
+ 			const requested = new Set(refs.map(layerRefKey));
+ 			const seen = new Set<string>();
+ 			const accepted: EvidenceCard[] = [];
+@@ -262,6 +264,7 @@ export async function compileMemoryContext(
+ 			}
+ 			cards = accepted;
+ 		} catch (error) {
++			if (error instanceof Unauthorized) throw error;
+ 			degraded.push(`reader:${errorTag(error)}`);
+ 			cards = [];
+ 		}
+@@ -301,6 +304,7 @@ export async function compileMemoryContext(
+ 				recentReservedTokens = titleCost + lineCost;
+ 			}
+ 		} catch (error) {
++			if (error instanceof Unauthorized) throw error;
+ 			degraded.push(`recent:${errorTag(error)}`);
+ 			recentTurns = [];
+ 		}
+@@ -363,3 +367,67 @@ export async function compileMemoryContext(
+ 		plan
+ 	};
+ }
++
++
++/** 产品侧硬顶（`R-09`）：整段注入记忆文本不得超过 2100 token，不允许配置调高。 */
++export const MAX_MEMORY_PROMPT_TOKENS = 2100;
++
++/** 面向宿主/容器的编译请求（预算与时段参数由装配时固定）。 */
++export interface MemoryContextRequest {
++	readonly scope: AccessScope;
++	readonly sessionId: SessionId;
++	readonly query: string;
++	readonly now: number;
++}
++
++/** 记忆上下文编译服务：`LoomServices.memoryContext` 的形状。 */
++export interface MemoryContextService {
++	readonly maxPromptTokens: number;
++	compile(request: MemoryContextRequest): Promise<CompiledMemoryContext>;
++}
++
++export interface MemoryContextServiceOptions {
++	readonly maxPromptTokens: number;
++	readonly includeRecent: boolean;
++	readonly recentLimit: number;
++	readonly limitPerChannel: number;
++	readonly timeZone: string;
++}
++
++/**
++ * 把固定的装配参数与编译依赖绑成一个服务。
++ *
++ * 预算硬顶在装配时就守住（`MAX_MEMORY_PROMPT_TOKENS`）；传入 >2100 直接拒绝，
++ * 而不是运行期静默截断——配置写错应当显式失败（`R-09`）。
++ */
++export function createMemoryContextService(
++	deps: CompileMemoryContextDeps,
++	options: MemoryContextServiceOptions
++): MemoryContextService {
++	if (
++		typeof options.maxPromptTokens !== "number" ||
++		!Number.isInteger(options.maxPromptTokens) ||
++		options.maxPromptTokens < 1 ||
++		options.maxPromptTokens > MAX_MEMORY_PROMPT_TOKENS
++	) {
++		throw new InvalidArgument("memoryContext.maxPromptTokens 必须在 1..2100 之间", {
++			maxPromptTokens: options.maxPromptTokens,
++			hardCap: MAX_MEMORY_PROMPT_TOKENS
++		});
++	}
++	return {
++		maxPromptTokens: options.maxPromptTokens,
++		compile: (request: MemoryContextRequest): Promise<CompiledMemoryContext> =>
++			compileMemoryContext(deps, {
++				scope: request.scope,
++				sessionId: request.sessionId,
++				query: request.query,
++				now: request.now,
++				maxPromptTokens: options.maxPromptTokens,
++				includeRecent: options.includeRecent,
++				recentLimit: options.recentLimit,
++				limitPerChannel: options.limitPerChannel,
++				timeZone: options.timeZone
++			})
++	};
++}
+diff --git a/next-src-6d11c44/src/composition/config.ts b/next-src-6d11c44/src/composition/config.ts
+index 30f7549..5deddaf 100644
+--- a/next-src-6d11c44/src/composition/config.ts
++++ b/next-src-6d11c44/src/composition/config.ts
+@@ -27,6 +27,18 @@ export const LoomConfig = z.object({
+ 		/** 本批只有 `off`。加 `local` / `remote` 属于能力落地，不是配置先行。 */
+ 		mode: z.union(["off"]).default("off")
+ 	}),
++	/**
++	 * 记忆上下文编译器（R-09）：整段注入记忆文本 ≤ 2100 token 硬顶。
++	 * 默认 2000 留 tokenizer 估算误差与拼接边界余量；schema 上限锁死 2100。
++	 * 只放装配参数；评分权重/阈值等策略不进配置（等 P2-C 读数再定）。
++	 */
++	memoryContext: z.object({
++		maxPromptTokens: z.natural().min(1).max(2100).default(2000),
++		includeRecent: z.boolean().default(true),
++		recentLimit: z.natural().min(1).max(50).default(6),
++		limitPerChannel: z.natural().min(1).max(200).default(40),
++		timeZone: z.string().default("Asia/Shanghai")
++	}),
+ 	logLevel: z.union(["debug", "info", "warn", "error"]).default("info"),
+ 	locale: z.union(["zh", "en"]).default("zh")
+ });
+diff --git a/next-src-6d11c44/src/composition/container.ts b/next-src-6d11c44/src/composition/container.ts
+index c00c6bf..01f8b4d 100644
+--- a/next-src-6d11c44/src/composition/container.ts
++++ b/next-src-6d11c44/src/composition/container.ts
+@@ -1,6 +1,11 @@
+ import type { LoomConfigType } from "./config.js";
+ import { LoomRuntime } from "../application/runtime.js";
+ import type { LoomServices } from "../application/services.js";
++import {
++	createMemoryContextService,
++	type MemoryContextService
++} from "../application/use-cases/compile-context.js";
++import type { RecallChannel } from "../application/ports/recall-channel.js";
+ import type { Logger } from "../application/ports/logger.js";
+ import { refusingAuthorizer } from "../application/ports/authorizer.js";
+ import { refusingSessionOwnership } from "../application/ports/memory-repository.js";
+@@ -12,6 +17,7 @@ import { InMemoryAudit } from "../infrastructure/logging/in-memory-audit.js";
+ import { UnconfiguredEmbedding } from "../infrastructure/embedding/unconfigured.js";
+ import { UnconfiguredLanguageModel } from "../infrastructure/llm/unconfigured.js";
+ import {
++	UnavailableMemoryContext,
+ 	UnimplementedKeywordIndex,
+ 	UnimplementedMemoryRepository,
+ 	UnimplementedRanker,
+@@ -19,8 +25,14 @@ import {
+ } from "../infrastructure/placeholder/unimplemented.js";
+ import { openExistingDatabase, type SqliteConnection } from "../infrastructure/storage/connection.js";
+ import { READABLE_SCHEMA_VERSIONS } from "../infrastructure/storage/schema.js";
++import { SqliteEvidenceReader } from "../infrastructure/storage/evidence-reader.js";
+ import { SqliteMemoryRepository } from "../infrastructure/storage/sqlite-memory-repository.js";
++import { SqliteRecallStore } from "../infrastructure/storage/recall-store.js";
+ import { SqliteSessionOwnership } from "../infrastructure/storage/sqlite-session-ownership.js";
++import { HeuristicTokenCounter } from "../infrastructure/tokens/heuristic-token-counter.js";
++import { EntityAggregateChannel } from "../infrastructure/retrieval/entity-aggregate-channel.js";
++import { LexicalChannel } from "../infrastructure/retrieval/lexical-channel.js";
++import { StructuredDueChannel } from "../infrastructure/retrieval/structured-due-channel.js";
+ import { DataCorruption } from "../domain/errors.js";
+ 
+ /**
+@@ -45,6 +57,7 @@ export interface AdapterOverrides {
+ 	readonly llm?: LoomServices["llm"];
+ 	readonly queue?: LoomServices["queue"];
+ 	readonly ranker?: LoomServices["ranker"];
++	readonly memoryContext?: MemoryContextService;
+ }
+ 
+ export interface LoomNext {
+@@ -66,6 +79,7 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 	let connection: SqliteConnection | null = null;
+ 	let sqliteRepository: SqliteMemoryRepository | null = null;
+ 	let sqliteOwnership: SqliteSessionOwnership | null = null;
++	let sqliteMemoryContext: MemoryContextService | null = null;
+ 	try {
+ 		if (config.storage.mode === "sqlite-readonly") {
+ 			const path = config.storage.path.trim();
+@@ -79,6 +93,28 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 			connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
+ 			sqliteRepository = new SqliteMemoryRepository(connection);
+ 			sqliteOwnership = new SqliteSessionOwnership(connection);
++			/*
++			 * P2-B 记忆上下文编译器装配：只读存储 + 三个基础通道
++			 * （lexical / due / entity）+ 只读证据读取器 + 保守 token 估算器。
++			 * 最近对话由编译用例经 EvidenceReader.recentTurns 读取，不单独做通道。
++			 */
++			const recallStore = new SqliteRecallStore(connection);
++			const reader = new SqliteEvidenceReader(connection);
++			const channels: readonly RecallChannel[] = [
++				new LexicalChannel(recallStore),
++				new StructuredDueChannel(recallStore),
++				new EntityAggregateChannel(recallStore)
++			];
++			sqliteMemoryContext = createMemoryContextService(
++				{ channels, reader, counter: new HeuristicTokenCounter() },
++				{
++					maxPromptTokens: config.memoryContext.maxPromptTokens,
++					includeRecent: config.memoryContext.includeRecent,
++					recentLimit: config.memoryContext.recentLimit,
++					limitPerChannel: config.memoryContext.limitPerChannel,
++					timeZone: config.memoryContext.timeZone
++				}
++			);
+ 			log.info("storage.opened", { path, schemaVersion: connection.schemaVersion, readOnly: connection.readOnly });
+ 		} else {
+ 			log.info("storage.disabled", { mode: config.storage.mode });
+@@ -129,7 +165,14 @@ export function createLoomNext(config: LoomConfigType, overrides: AdapterOverrid
+ 		vectors: overrides.vectors ?? new UnimplementedVectorIndex(),
+ 		llm: overrides.llm ?? new UnconfiguredLanguageModel("宿主 LLM 适配尚未接线"),
+ 		queue,
+-		ranker: overrides.ranker ?? new UnimplementedRanker()
++		ranker: overrides.ranker ?? new UnimplementedRanker(),
++		memoryContext:
++			overrides.memoryContext ??
++			sqliteMemoryContext ??
++			new UnavailableMemoryContext(
++				"未配置可读数据库（storage.mode=none），记忆上下文编译器不可用",
++				config.memoryContext.maxPromptTokens
++			)
+ 	};
+ 
+ 	const runtime = new LoomRuntime(services, { drainTimeoutMs: config.queue.drainTimeoutMs });
+diff --git a/next-src-6d11c44/src/domain/types.ts b/next-src-6d11c44/src/domain/types.ts
+index 6a11ea7..5f925a9 100644
+--- a/next-src-6d11c44/src/domain/types.ts
++++ b/next-src-6d11c44/src/domain/types.ts
+@@ -43,7 +43,7 @@ export interface RawTurn {
+  * 权威层：`l0` / `fact` / `event`（不可由其它层重算）。
+  * 派生层：`vector` / `keyword`（索引），整层可 drop 后重建。
+  */
+-export type MemoryLayer = "l0" | "fact" | "event" | "archive" | "doc" | "vector" | "keyword";
++export type MemoryLayer = "l0" | "fact" | "preference" | "event" | "archive" | "doc" | "vector" | "keyword";
+ 
+ /** 跨层的引用。`id` 是各层自己的主键字符串化，不做跨层语义。 */
+ export interface LayerRef {
+diff --git a/next-src-6d11c44/src/index.ts b/next-src-6d11c44/src/index.ts
+index f62a2e9..bec7609 100644
+--- a/next-src-6d11c44/src/index.ts
++++ b/next-src-6d11c44/src/index.ts
+@@ -39,9 +39,14 @@ export type {
+ export { keywordsOf, planQuery } from "./application/context/plan-query.js";
+ export {
+ 	compileMemoryContext,
++	createMemoryContextService,
++	MAX_MEMORY_PROMPT_TOKENS,
+ 	type CompileMemoryContextDeps,
+ 	type CompileMemoryContextRequest,
+-	type CompiledMemoryContext
++	type CompiledMemoryContext,
++	type MemoryContextRequest,
++	type MemoryContextService,
++	type MemoryContextServiceOptions
+ } from "./application/use-cases/compile-context.js";
+ export type { EvidenceReader } from "./application/ports/evidence-reader.js";
+ export type { RecallChannel, RecallChannelRequest, RecallHit } from "./application/ports/recall-channel.js";
+diff --git a/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts b/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
+index b2e2c57..696f734 100644
+--- a/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
++++ b/next-src-6d11c44/src/infrastructure/placeholder/unimplemented.ts
+@@ -1,4 +1,4 @@
+-import { NotImplementedYet } from "../../domain/errors.js";
++import { NotImplementedYet, Unavailable } from "../../domain/errors.js";
+ import type { AccessScope } from "../../domain/access.js";
+ import type { IdentityId, SessionId } from "../../domain/ids.js";
+ import type { LayerRef, MemoryLayer, RawTurn } from "../../domain/types.js";
+@@ -6,6 +6,11 @@ import type { AppendResult, MemoryRepository, RepositoryHealth } from "../../app
+ import type { KeywordHit, KeywordIndex } from "../../application/ports/keyword-index.js";
+ import type { VectorHit, VectorIndex, VectorIndexStats, VectorRow } from "../../application/ports/vector-index.js";
+ import type { FusedItem, RankedList, Ranker } from "../../application/ports/ranker.js";
++import type {
++	CompiledMemoryContext,
++	MemoryContextRequest,
++	MemoryContextService
++} from "../../application/use-cases/compile-context.js";
+ 
+ /**
+  * 明确未实现的适配器集合。
+@@ -98,6 +103,28 @@ export class UnimplementedRanker implements Ranker {
+ 	}
+ }
+ 
++/**
++ * 记忆上下文编译器的 fail-closed 默认实现。
++ *
++ * `storage.mode=none`（没打开可读库）时装配这个实现：`compile` 每次抛
++ * `Unavailable`，绝不返回空文本假装「没有记忆」。与 `Unimplemented*` 分开，
++ * 因为它不是「功能还没写」（SQLite 只读实现已存在），而是「当前装配缺少
++ * 可读存储」。
++ */
++export class UnavailableMemoryContext implements MemoryContextService {
++	readonly maxPromptTokens: number;
++	readonly #reason: string;
++
++	constructor(reason: string, maxPromptTokens = 0) {
++		this.#reason = reason;
++		this.maxPromptTokens = maxPromptTokens;
++	}
++
++	async compile(_request: MemoryContextRequest): Promise<CompiledMemoryContext> {
++		throw new Unavailable(this.#reason, { maxPromptTokens: this.maxPromptTokens });
++	}
++}
++
+ /** 便于诊断：把"哪些能力还没实现"集中成一份清单。 */
+ export const PENDING_CAPABILITIES = {
+ 	repository: REPO_TODO,
+diff --git a/next-src-6d11c44/src/infrastructure/retrieval/entity-aggregate-channel.ts b/next-src-6d11c44/src/infrastructure/retrieval/entity-aggregate-channel.ts
+new file mode 100644
+index 0000000..acfb6ab
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/retrieval/entity-aggregate-channel.ts
+@@ -0,0 +1,76 @@
++import type { RecallChannel, RecallChannelRequest, RecallHit } from "../../application/ports/recall-channel.js";
++import type { LayerRef } from "../../domain/types.js";
++import type { RecallIndex } from "./recall-index.js";
++
++/**
++ * 实体/聚合通道（`entity`）：按关键词的「token 成员」整行扫描
++ * `facts / events / preferences`（`RecallIndex.entity*`），把同一主题的
++ * 多条并列证据一次拉全，区别于 BM25 top-k 只看相关性最高的一两条。
++ *
++ * 使用场景（VALVE_DESIGN §4.3 B）：
++ *   - 聚合题（`plan.aggregate`：几次/一共/哪些/分别…）：每层上限 = `request.limit`，
++ *     尽量全量列出，由阀门低阈值（`aggregateMinScore`）与预算装箱筛选；
++ *   - 普通题：每层上限收紧到 `min(request.limit, NORMAL_CAP=12)`，只作为词法
++ *     通道的补漏（避免一次把同主题几十条全塞进候选池）。
++ *
++ * 输出按「命中关键词个数降序 → ref 键升序」；`score = matched`（通道内归一用）。
++ * 身份/会话过滤由索引实现负责。
++ */
++
++export const ENTITY_CHANNEL_NAME = "entity";
++const NORMAL_CAP = 12;
++const MAX_KEYWORDS = 12;
++
++function refKey(ref: LayerRef): string {
++	return `${ref.layer}:${ref.id}`;
++}
++
++export class EntityAggregateChannel implements RecallChannel {
++	readonly name = ENTITY_CHANNEL_NAME;
++	readonly #index: RecallIndex;
++
++	constructor(index: RecallIndex) {
++		this.#index = index;
++	}
++
++	async recall(request: RecallChannelRequest): Promise<readonly RecallHit[]> {
++		if (!Number.isInteger(request.limit) || request.limit <= 0) return [];
++		const keywords: string[] = [];
++		const seen = new Set<string>();
++		for (const raw of request.plan.keywords) {
++			const kw = raw.trim();
++			if (kw.length === 0 || seen.has(kw)) continue;
++			seen.add(kw);
++			keywords.push(kw);
++			if (keywords.length >= MAX_KEYWORDS) break;
++		}
++		if (keywords.length === 0) return [];
++
++		const cap = request.plan.aggregate ? request.limit : Math.min(request.limit, NORMAL_CAP);
++		const { scope, sessionId } = request;
++		const groups = [
++			this.#index.entityFacts(scope, sessionId, keywords, cap),
++			this.#index.entityEvents(scope, sessionId, keywords, cap),
++			this.#index.entityPreferences(scope, sessionId, keywords, cap)
++		];
++		const byRef = new Map<string, RecallHit>();
++		for (const group of groups) {
++			for (const hit of group) {
++				if (!Number.isFinite(hit.matched) || hit.matched <= 0) continue;
++				const key = refKey(hit.ref);
++				const existing = byRef.get(key);
++				if (existing === undefined || hit.matched > existing.score) {
++					byRef.set(key, { ref: hit.ref, score: hit.matched });
++				}
++			}
++		}
++		return [...byRef.values()]
++			.sort((a, b) => {
++				if (b.score !== a.score) return b.score - a.score;
++				const ka = refKey(a.ref);
++				const kb = refKey(b.ref);
++				return ka < kb ? -1 : ka > kb ? 1 : 0;
++			})
++			.slice(0, request.limit);
++	}
++}
+diff --git a/next-src-6d11c44/src/infrastructure/retrieval/fts-query.ts b/next-src-6d11c44/src/infrastructure/retrieval/fts-query.ts
+new file mode 100644
+index 0000000..69538f1
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/retrieval/fts-query.ts
+@@ -0,0 +1,50 @@
++/**
++ * FTS5 查询表达式编译（与旧版 `compileMatch` / `compileLooseMatch` 同口径）。
++ *
++ * 旧库的 `*_fts` 是对预分词列（`tokens` / `alias_tokens`）建的 unicode61 虚表，
++ * 每个中文二元组/拉丁词都是独立 token；所以这里只把关键词逐个加引号成短语，
++ * 严格档用隐式 AND、宽松档用 OR。绝不把用户原句直接交给 `MATCH`：
++ *   - 未加引号的 `-` / `:` / `OR` / `NOT` 会被当成 FTS5 语法；
++ *   - 对 `text` 列直接 MATCH 中文与旧分词口径不同（见 LEGACY_VALVE_NOTES §7）。
++ *
++ * 去重保序、丢空串；严格档最多 24 个 token、宽松档最多 12 个（旧版语义）。
++ */
++
++const MAX_STRICT_TERMS = 24;
++const MAX_LOOSE_TERMS = 12;
++const HAS_TOKEN_CHAR = /[A-Za-z0-9\u3400-\u9fff]/;
++
++function normalizeTerms(keywords: readonly string[]): string[] {
++	const out: string[] = [];
++	const seen = new Set<string>();
++	for (const raw of keywords) {
++		if (typeof raw !== "string") continue;
++		const term = raw.trim();
++		if (term.length === 0 || seen.has(term)) continue;
++		/* 纯标点/空白不会成为 FTS token，送进去只会得到空结果或语法错误。 */
++		if (!HAS_TOKEN_CHAR.test(term)) continue;
++		seen.add(term);
++		out.push(term);
++	}
++	return out;
++}
++
++function quoteTerm(term: string): string {
++	return `"${term.replaceAll('"', '""')}"`;
++}
++
++export function compileStrictMatch(keywords: readonly string[]): string {
++	return normalizeTerms(keywords)
++		.slice(0, MAX_STRICT_TERMS)
++		.map(quoteTerm)
++		.join(" AND ");
++}
++
++export function compileLooseMatch(keywords: readonly string[]): string {
++	return normalizeTerms(keywords)
++		.slice(0, MAX_LOOSE_TERMS)
++		.map(quoteTerm)
++		.join(" OR ");
++}
++
++export const FTS_QUERY_LIMITS = Object.freeze({ strict: MAX_STRICT_TERMS, loose: MAX_LOOSE_TERMS });
+diff --git a/next-src-6d11c44/src/infrastructure/retrieval/lexical-channel.ts b/next-src-6d11c44/src/infrastructure/retrieval/lexical-channel.ts
+new file mode 100644
+index 0000000..b7e46cc
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/retrieval/lexical-channel.ts
+@@ -0,0 +1,145 @@
++import type { RecallChannel, RecallChannelRequest, RecallHit } from "../../application/ports/recall-channel.js";
++import type { LayerRef } from "../../domain/types.js";
++import { compileLooseMatch, compileStrictMatch } from "./fts-query.js";
++import type { RecallIndex } from "./recall-index.js";
++
++/**
++ * 词法通道（`lexical`）：v12 只读 FTS5 BM25 检索。
++ *
++ * 口径对齐旧版 `memory_search` 的检索段（LEGACY_VALVE_NOTES §2），但只返回
++ * `ref + score`，文本由 EvidenceReader 统一物化/压缩/计费：
++ *   1. 严格档：所有关键词隐式 AND，查 `facts_fts / events_fts / preferences_fts /
++ *      l0_fts` 四张表；每层最多 `request.limit` 条，合并去重后按 BM25 分数取 top。
++ *   2. 放宽档：仅当严格命中数 `< 3` 且关键词多于 1 个时，取前 12 个关键词 OR
++ *      查 facts/events/preferences；`bm25 * 0.55`，并用「命中关键词占比 ≥ 0.25」
++ *      作包含度守卫（旧版 `containment` 守卫；守卫计数复用实体扫描）。
++ *      l0 不参与宽松档（原话宽松兜底在旧版是独立通道，这里不引入噪声）。
++ *
++ * 身份/会话过滤由 `RecallIndex` 实现负责；越权错误原样抛出（编排层 fail closed）。
++ */
++
++export const LEXICAL_CHANNEL_NAME = "lexical";
++const RELAX_BELOW = 3;
++const RELAX_PENALTY = 0.55;
++const RELAX_MIN_OVERLAP = 0.25;
++const GUARD_CAP = 500;
++
++function refKey(ref: LayerRef): string {
++	return `${ref.layer}:${ref.id}`;
++}
++
++function positiveLimit(limit: number): number {
++	return Number.isInteger(limit) && limit > 0 ? limit : 0;
++}
++
++function mergeHits(lists: readonly (readonly RecallHit[])[], penalty: number, limit: number): RecallHit[] {
++	const byRef = new Map<string, RecallHit>();
++	for (const list of lists) {
++		for (const hit of list) {
++			const score = hit.score * penalty;
++			if (!Number.isFinite(score) || score <= 0) continue;
++			const key = refKey(hit.ref);
++			const existing = byRef.get(key);
++			if (existing === undefined || score > existing.score) {
++				byRef.set(key, { ref: hit.ref, score });
++			}
++		}
++	}
++	return [...byRef.values()]
++		.sort((a, b) => {
++			if (b.score !== a.score) return b.score - a.score;
++			const ka = refKey(a.ref);
++			const kb = refKey(b.ref);
++			return ka < kb ? -1 : ka > kb ? 1 : 0;
++		})
++		.slice(0, limit);
++}
++
++export class LexicalChannel implements RecallChannel {
++	readonly name = LEXICAL_CHANNEL_NAME;
++	readonly #index: RecallIndex;
++
++	constructor(index: RecallIndex) {
++		this.#index = index;
++	}
++
++	async recall(request: RecallChannelRequest): Promise<readonly RecallHit[]> {
++		const limit = positiveLimit(request.limit);
++		if (limit === 0) return [];
++		const keywords: string[] = [];
++		const seen = new Set<string>();
++		for (const raw of request.plan.keywords) {
++			const kw = raw.trim();
++			if (kw.length === 0 || seen.has(kw)) continue;
++			seen.add(kw);
++			keywords.push(kw);
++		}
++		if (keywords.length === 0) return [];
++
++		const strictMatch = compileStrictMatch(keywords);
++		if (strictMatch.length === 0) return [];
++		const strict = mergeHits(this.#ftsAll(request, strictMatch, limit), 1, limit);
++		if (strict.length >= RELAX_BELOW || keywords.length <= 1) return strict;
++
++		const looseMatch = compileLooseMatch(keywords);
++		if (looseMatch.length === 0) return strict;
++		const guard = this.#guardMatched(request, keywords);
++		const looseRaw: RecallHit[][] = [];
++		const { scope, sessionId } = request;
++		const layerSearches: readonly ((match: string, max: number) => readonly RecallHit[])[] = [
++			(match, max) => this.#index.searchFactsFts(scope, sessionId, match, max),
++			(match, max) => this.#index.searchEventsFts(scope, sessionId, match, max),
++			(match, max) => this.#index.searchPreferencesFts(scope, sessionId, match, max)
++		];
++		for (const search of layerSearches) {
++			const hits = search(looseMatch, limit);
++			const kept: RecallHit[] = [];
++			for (const hit of hits) {
++				const matched = guard.get(refKey(hit.ref));
++				if (matched === undefined) continue;
++				if (matched / keywords.length < RELAX_MIN_OVERLAP) continue;
++				kept.push(hit);
++			}
++			looseRaw.push(kept);
++		}
++		const relaxed = mergeHits(looseRaw, RELAX_PENALTY, limit);
++
++		/* 严格档优先，宽松档只补严格档没有的 ref。 */
++		const out: RecallHit[] = [...strict];
++		const used = new Set(out.map((hit) => refKey(hit.ref)));
++		for (const hit of relaxed) {
++			const key = refKey(hit.ref);
++			if (used.has(key)) continue;
++			used.add(key);
++			out.push(hit);
++			if (out.length >= limit) break;
++		}
++		return out.slice(0, limit);
++	}
++
++	#ftsAll(request: RecallChannelRequest, match: string, limit: number): readonly (readonly RecallHit[])[] {
++		const { scope, sessionId } = request;
++		return [
++			this.#index.searchFactsFts(scope, sessionId, match, limit),
++			this.#index.searchEventsFts(scope, sessionId, match, limit),
++			this.#index.searchPreferencesFts(scope, sessionId, match, limit),
++			this.#index.searchL0Fts(scope, sessionId, match, limit)
++		];
++	}
++
++	#guardMatched(request: RecallChannelRequest, keywords: readonly string[]): Map<string, number> {
++		const { scope, sessionId } = request;
++		const out = new Map<string, number>();
++		const groups = [
++			this.#index.entityFacts(scope, sessionId, keywords, GUARD_CAP),
++			this.#index.entityEvents(scope, sessionId, keywords, GUARD_CAP),
++			this.#index.entityPreferences(scope, sessionId, keywords, GUARD_CAP)
++		];
++		for (const group of groups) {
++			for (const hit of group) {
++				out.set(refKey(hit.ref), Math.max(out.get(refKey(hit.ref)) ?? 0, hit.matched));
++			}
++		}
++		return out;
++	}
++}
+diff --git a/next-src-6d11c44/src/infrastructure/retrieval/recall-index.ts b/next-src-6d11c44/src/infrastructure/retrieval/recall-index.ts
+new file mode 100644
+index 0000000..7f669e5
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/retrieval/recall-index.ts
+@@ -0,0 +1,27 @@
++import type { AccessScope } from "../../domain/access.js";
++import type { SessionId } from "../../domain/ids.js";
++import type { RecallHit } from "../../application/ports/recall-channel.js";
++import type { DueFactRow, EntityRefHit } from "../storage/recall-store.js";
++
++/**
++ * 只读召回索引的端口形状（由 `SqliteRecallStore` 结构化实现）。
++ *
++ * 通道（`infrastructure/retrieval/`）只依赖这个最小接口，不直接写 SQL：
++ *   - 所有方法都接收 `AccessScope` 与 `sessionId`，由存储层做身份/会话过滤
++ *     （通道不自行拼 identity 条件，也拿不到 identityId）；
++ *   - `search*Fts` 返回 `ref + score`（BM25 已转成正数）；
++ *   - `entity*` 返回 `ref + matched`（命中关键词个数）；
++ *   - `dueFacts` 只返回未结 plan 或带期限列的活跃行（数值，不含文本）。
++ *
++ * 测试可用普通对象实现该接口来驱动通道；生产装配由容器注入 `SqliteRecallStore`。
++ */
++export interface RecallIndex {
++	searchFactsFts(scope: AccessScope, sessionId: SessionId, match: string, limit: number): readonly RecallHit[];
++	searchEventsFts(scope: AccessScope, sessionId: SessionId, match: string, limit: number): readonly RecallHit[];
++	searchPreferencesFts(scope: AccessScope, sessionId: SessionId, match: string, limit: number): readonly RecallHit[];
++	searchL0Fts(scope: AccessScope, sessionId: SessionId, match: string, limit: number): readonly RecallHit[];
++	entityFacts(scope: AccessScope, sessionId: SessionId, keywords: readonly string[], cap: number): readonly EntityRefHit[];
++	entityEvents(scope: AccessScope, sessionId: SessionId, keywords: readonly string[], cap: number): readonly EntityRefHit[];
++	entityPreferences(scope: AccessScope, sessionId: SessionId, keywords: readonly string[], cap: number): readonly EntityRefHit[];
++	dueFacts(scope: AccessScope, sessionId: SessionId): readonly DueFactRow[];
++}
+diff --git a/next-src-6d11c44/src/infrastructure/retrieval/structured-due-channel.ts b/next-src-6d11c44/src/infrastructure/retrieval/structured-due-channel.ts
+new file mode 100644
+index 0000000..077a10a
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/retrieval/structured-due-channel.ts
+@@ -0,0 +1,85 @@
++import type { RecallChannel, RecallChannelRequest, RecallHit } from "../../application/ports/recall-channel.js";
++import type { DueFactRow } from "../storage/recall-store.js";
++import type { RecallIndex } from "./recall-index.js";
++
++/**
++ * 结构化到期通道（`due`）：**不看查询词也会运行**，把未结的 plan / 带期限的
++ * 活跃事实按 `now` 分类后送进候选池（让阀门按 `due` 需求与到期 flag 决策）。
++ *
++ * 为什么无条件运行：到期题（`due_day`）的失败根因之一是旧版只按查询词检索，
++ * 日期列存在但没有任何通道去扫；同时「今天该做的」是产品期望常驻的记忆类型。
++ * 候选数有独立上限（`MAX_DUE_HITS`），避免大量陈年未结计划淹没每次提示词；
++ * 真正是否进入提示词仍由选择器按分数/需求/预算决定。
++ *
++ * 分类（全部只看日期列，不依赖 `duePrecision`，见 VALVE_DESIGN §3）：
++ *   - overdue   `expires_at < now`（已过期未结）
++ *   - dueNow    `due_from <= now <= expires_at`（窗口内，今天到期）
++ *   - upcoming  其余带日期且未过期（`expires_at > now` 或 `due_from > now`）
++ *   - open      无日期的未结 plan
++ *
++ * 排序：分类桶降序 → 关键时间升序（`expires_at ?? due_from`，无日期排最后）→ id 升序。
++ * 输出 score 用分类桶值（通道内只用于名次归一，不代表跨通道分数）。
++ */
++
++export const DUE_CHANNEL_NAME = "due";
++export const MAX_DUE_HITS = 12;
++
++const BUCKET_OVERDUE = 4;
++const BUCKET_DUE_NOW = 3;
++const BUCKET_UPCOMING = 2;
++const BUCKET_OPEN = 1;
++
++interface ClassifiedRow {
++	readonly row: DueFactRow;
++	readonly bucket: number;
++	readonly anchor: number;
++}
++
++function classify(row: DueFactRow, now: number): ClassifiedRow | null {
++	const hasDates = row.dueFrom !== null || row.expiresAt !== null;
++	if (!hasDates && row.kind !== "plan") return null;
++	if (row.expiresAt !== null && row.expiresAt < now) {
++		return { row, bucket: BUCKET_OVERDUE, anchor: row.expiresAt };
++	}
++	if (row.dueFrom !== null && row.dueFrom <= now && (row.expiresAt === null || now <= row.expiresAt)) {
++		return { row, bucket: BUCKET_DUE_NOW, anchor: row.expiresAt ?? row.dueFrom };
++	}
++	if (hasDates) {
++		return { row, bucket: BUCKET_UPCOMING, anchor: row.expiresAt ?? row.dueFrom ?? Number.POSITIVE_INFINITY };
++	}
++	return { row, bucket: BUCKET_OPEN, anchor: Number.POSITIVE_INFINITY };
++}
++
++export class StructuredDueChannel implements RecallChannel {
++	readonly name = DUE_CHANNEL_NAME;
++	readonly #index: RecallIndex;
++
++	constructor(index: RecallIndex) {
++		this.#index = index;
++	}
++
++	async recall(request: RecallChannelRequest): Promise<readonly RecallHit[]> {
++		if (!Number.isInteger(request.limit) || request.limit <= 0) return [];
++		const rows = this.#index.dueFacts(request.scope, request.sessionId);
++		if (rows.length === 0) return [];
++		const classified: ClassifiedRow[] = [];
++		for (const row of rows) {
++			const entry = classify(row, request.now);
++			if (entry !== null) classified.push(entry);
++		}
++		classified.sort((a, b) => {
++			if (b.bucket !== a.bucket) return b.bucket - a.bucket;
++			if (a.anchor !== b.anchor) {
++				if (!Number.isFinite(a.anchor)) return 1;
++				if (!Number.isFinite(b.anchor)) return -1;
++				return a.anchor - b.anchor;
++			}
++			return a.row.id - b.row.id;
++		});
++		const max = Math.min(request.limit, MAX_DUE_HITS);
++		return classified.slice(0, max).map((entry) => ({
++			ref: { layer: "fact", id: String(entry.row.id) },
++			score: entry.bucket
++		}));
++	}
++}
+diff --git a/next-src-6d11c44/src/infrastructure/storage/evidence-reader.ts b/next-src-6d11c44/src/infrastructure/storage/evidence-reader.ts
+new file mode 100644
+index 0000000..2c1324b
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/storage/evidence-reader.ts
+@@ -0,0 +1,566 @@
++import { DataCorruption, InvalidArgument } from "../../domain/errors.js";
++import type { AccessScope } from "../../domain/access.js";
++import type { SessionId } from "../../domain/ids.js";
++import type {
++	EvidenceCard,
++	EvidenceCertainty,
++	EvidenceFlags,
++	EvidenceKind,
++	EvidenceTime
++} from "../../domain/evidence.js";
++import type { LayerRef, RawTurn } from "../../domain/types.js";
++import type {
++	EvidenceReadOptions,
++	EvidenceReader
++} from "../../application/ports/evidence-reader.js";
++import type { SqliteConnection } from "./connection.js";
++import { readStorageSchema, type StorageSchema } from "./schema.js";
++import { rawTurnFromRow } from "./rows.js";
++import { authorizeReadScope, authorizeSessionScope } from "./scope-guard.js";
++
++/**
++ * SQLite 只读证据读取器（v1–v12 兼容；目标库为 v12）。
++ *
++ * 把通道返回的 `ref` 物化成压缩后的 `EvidenceCard`：
++ *   - 只接受只读连接；只做 SELECT（G-02：绝不写旧库）；
++ *   - `loadCards` 先经 `authorizeReadScope(scope)` 解析可读身份；查询同时带
++ *     `identity_id` 与 id 约束，跨身份/不存在/非法 ref 一律跳过（不泄露存在性）；
++ *   - `l0` 原话引用在带会话上下文时只读当前会话；`facts/events/preferences`
++ *     是身份级记忆；`doc` 是身份级资料；
++ *   - `sourceTurns` 只从真实 `l0` 行映射 `l0.turn`（受 identity 与当前会话约束），
++ *     不猜测相邻轮次；缺 `source_ids` / `source_l0` 时返回空数组；
++ *   - 同一事件的 F/E/L 通过 `event_facts` 与 `events.l0_from..l0_to` 归到同一
++ *     `clusterKey`（`event:<id>`），由阀门去重时只留代表卡；但 `sourceTurns`
++ *     在簇内合并，诊断仍完整；
++ *   - `dueToday` / `overdue` 依赖 `options.now`（不给则只填静态 `time.dueAt`）。
++ *
++ * 文本策略（压缩，不改变事实）：
++ *   - facts/preferences 用行内 `text`（已是陈述句）；
++ *   - events 取 `summary`（缺失回落 `title`）；
++ *   - l0 原话按 200 字符截断（「短引」）；loom_docs 取 `title：body` 按 300 字符截断。
++ */
++
++const MAX_QUOTE_CHARS = 200;
++const MAX_DOC_CHARS = 300;
++const MAX_TOPICS = 24;
++const CHUNK = 400;
++
++type Row = Record<string, unknown>;
++type SupportedLayer = "fact" | "event" | "preference" | "l0" | "doc";
++
++const SUPPORTED_LAYERS: ReadonlySet<string> = new Set<SupportedLayer>([
++	"fact",
++	"event",
++	"preference",
++	"l0",
++	"doc"
++]);
++
++function normalizeText(value: string): string {
++	return value.replace(/\s+/g, " ").trim();
++}
++
++function truncateChars(text: string, maxChars: number): string {
++	const chars = [...text];
++	if (chars.length <= maxChars) return text;
++	return `${chars.slice(0, maxChars).join("")}…`;
++}
++
++function finiteNumber(value: unknown): number | null {
++	return typeof value === "number" && Number.isFinite(value) ? value : null;
++}
++
++function textValue(value: unknown): string | null {
++	return typeof value === "string" ? value : null;
++}
++
++function clamp01(value: number): number {
++	if (!Number.isFinite(value)) return 0;
++	if (value < 0) return 0;
++	if (value > 1) return 1;
++	return value;
++}
++
++function parseJsonObject(raw: unknown): Row | null {
++	if (typeof raw !== "string" || raw.trim().length === 0) return null;
++	try {
++		const parsed: unknown = JSON.parse(raw);
++		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
++			return parsed as Row;
++		}
++		return null;
++	} catch {
++		return null;
++	}
++}
++
++function parseDuePrecision(value: unknown): EvidenceTime["duePrecision"] {
++	return value === "day" || value === "month" || value === "year" || value === "none" ? value : undefined;
++}
++
++function certaintyFromEvidence(evidence: Row | null): EvidenceCertainty {
++	if (!evidence) return "unverified";
++	const promisor = evidence["promisor"];
++	const verified = evidence["quoteVerified"];
++	if (promisor === "user") return verified === false ? "unverified" : "stated";
++	if (promisor === "both") return verified === true ? "stated" : "inferred";
++	if (promisor === "assistant" || promisor === "ai" || promisor === "bot") return "inferred";
++	return "unverified";
++}
++
++function sourceIdRange(raw: unknown): readonly [number, number] | null {
++	if (typeof raw !== "string" || raw.trim().length === 0) return null;
++	try {
++		const parsed: unknown = JSON.parse(raw);
++		if (!Array.isArray(parsed) || parsed.length === 0) return null;
++		const ids: number[] = [];
++		for (const value of parsed) {
++			if (typeof value === "number" && Number.isInteger(value) && value >= 0) ids.push(value);
++		}
++		if (ids.length === 0) return null;
++		return [Math.min(...ids), Math.max(...ids)];
++	} catch {
++		return null;
++	}
++}
++
++function topicsOf(...fields: (string | null)[]): readonly string[] | undefined {
++	const seen = new Set<string>();
++	const out: string[] = [];
++	for (const field of fields) {
++		if (!field) continue;
++		for (const token of field.split(/\s+/)) {
++			if (token.length === 0 || seen.has(token)) continue;
++			seen.add(token);
++			out.push(token);
++			if (out.length >= MAX_TOPICS) return out;
++		}
++	}
++	return out.length > 0 ? out : undefined;
++}
++
++interface ParsedRef {
++	readonly layer: SupportedLayer;
++	readonly id: number;
++	readonly ref: LayerRef;
++}
++
++function parseRef(ref: LayerRef): ParsedRef | null {
++	if (!SUPPORTED_LAYERS.has(ref.layer)) return null;
++	if (!/^\d+$/.test(ref.id)) return null;
++	const id = Number(ref.id);
++	if (!Number.isSafeInteger(id) || id < 0) return null;
++	return { layer: ref.layer as SupportedLayer, id, ref: { layer: ref.layer, id: String(id) } };
++}
++
++export class SqliteEvidenceReader implements EvidenceReader {
++	readonly #connection: SqliteConnection;
++	readonly #schema: StorageSchema;
++
++	constructor(connection: SqliteConnection) {
++		if (!connection.readOnly) {
++			throw new DataCorruption("SqliteEvidenceReader 只接受只读连接（G-02）");
++		}
++		this.#connection = connection;
++		this.#schema = readStorageSchema(connection.db, connection.schemaVersion);
++	}
++
++	async loadCards(
++		scope: AccessScope,
++		refs: readonly LayerRef[],
++		options: EvidenceReadOptions = {}
++	): Promise<readonly EvidenceCard[]> {
++		const owner = authorizeReadScope(this.#connection, this.#schema, scope);
++		const sessionScope = scope.sessionId;
++		const now = finiteNumber(options.now);
++
++		const parsed: ParsedRef[] = [];
++		const seen = new Set<string>();
++		for (const ref of refs) {
++			const entry = parseRef(ref);
++			if (!entry) continue;
++			const key = `${entry.layer}:${entry.id}`;
++			if (seen.has(key)) continue;
++			seen.add(key);
++			parsed.push(entry);
++		}
++		if (parsed.length === 0) return [];
++
++		const idsByLayer = new Map<SupportedLayer, number[]>();
++		for (const entry of parsed) {
++			const list = idsByLayer.get(entry.layer);
++			if (list) list.push(entry.id);
++			else idsByLayer.set(entry.layer, [entry.id]);
++		}
++
++		const factRows = this.#rowsByIds("facts", idsByLayer.get("fact") ?? [], owner);
++		const eventRows = this.#rowsByIds("events", idsByLayer.get("event") ?? [], owner);
++		const prefRows = this.#rowsByIds("preferences", idsByLayer.get("preference") ?? [], owner, (row) => {
++			/* 只有 active=1 的偏好是当前有效记忆（与列表检索过滤一致）。 */
++			const active = row["active"];
++			return active === undefined || active === 1 || active === true;
++		});
++		const l0Rows = this.#l0RowsByIds(idsByLayer.get("l0") ?? [], owner, sessionScope);
++		const docRows = this.#rowsByIds("loom_docs", idsByLayer.get("doc") ?? [], owner);
++
++		const factEventIds = this.#eventIdsForFacts([...factRows.keys()]);
++		const turnRangeCache = new Map<string, readonly number[]>();
++		const turnsForRange = (from: number, to: number): readonly number[] => {
++			if (from > to) return [];
++			const key = `${from}:${to}`;
++			const cached = turnRangeCache.get(key);
++			if (cached) return cached;
++			const turns = this.#turnsOfL0Range(owner, sessionScope, from, to);
++			turnRangeCache.set(key, turns);
++			return turns;
++		};
++
++		const cards: EvidenceCard[] = [];
++		for (const entry of parsed) {
++			const { layer, id } = entry;
++			if (layer === "fact") {
++				const row = factRows.get(id);
++				if (!row) continue;
++				const card = this.#factCard(row, factEventIds.get(id) ?? null, now, turnsForRange);
++				if (card) cards.push(card);
++				continue;
++			}
++			if (layer === "event") {
++				const row = eventRows.get(id);
++				if (!row) continue;
++				const card = this.#eventCard(row, turnsForRange);
++				if (card) cards.push(card);
++				continue;
++			}
++			if (layer === "preference") {
++				const row = prefRows.get(id);
++				if (!row) continue;
++				const card = this.#preferenceCard(row, turnsForRange);
++				if (card) cards.push(card);
++				continue;
++			}
++			if (layer === "l0") {
++				const row = l0Rows.get(id);
++				if (!row) continue;
++				const card = this.#l0Card(row, id, owner, sessionScope);
++				if (card) cards.push(card);
++				continue;
++			}
++			if (layer === "doc") {
++				const row = docRows.get(id);
++				if (!row) continue;
++				const card = this.#docCard(row);
++				if (card) cards.push(card);
++			}
++		}
++		return cards;
++	}
++
++	async recentTurns(scope: AccessScope, sessionId: SessionId, limit: number): Promise<readonly RawTurn[]> {
++		if (!Number.isInteger(limit) || limit < 0) {
++			throw new InvalidArgument("limit 必须是非负整数", { limit });
++		}
++		const owner = authorizeSessionScope(this.#connection, this.#schema, scope, sessionId);
++		if (limit === 0) return [];
++		if (!this.#schema.hasTable("l0")) return [];
++		const rows = this.#connection.db
++			.prepare(
++				`SELECT id, session_id, identity_id, turn, role, text, created_at, timezone
++				 FROM l0
++				 WHERE session_id = ? AND identity_id = ?
++				 ORDER BY id DESC
++				 LIMIT ?`
++			)
++			.all(sessionId, owner, limit) as readonly Row[];
++		/* 取最近 limit 条后翻回时间正序（与 MemoryRepository.recentTurns 契约一致）。 */
++		return rows.map(rawTurnFromRow).reverse();
++	}
++
++	#rowsByIds(
++		table: string,
++		ids: readonly number[],
++		owner: string,
++		accept?: (row: Row) => boolean
++	): Map<number, Row> {
++		const out = new Map<number, Row>();
++		if (ids.length === 0 || !this.#schema.hasTable(table)) return out;
++		const unique = [...new Set(ids)];
++		for (let offset = 0; offset < unique.length; offset += CHUNK) {
++			const chunk = unique.slice(offset, offset + CHUNK);
++			const placeholders = chunk.map(() => "?").join(", ");
++			const rows = this.#connection.db
++				.prepare(`SELECT * FROM ${table} WHERE identity_id = ? AND id IN (${placeholders})`)
++				.all(owner, ...chunk) as readonly Row[];
++			for (const row of rows) {
++				const id = finiteNumber(row["id"]);
++				if (id === null || !Number.isInteger(id)) continue;
++				if (accept && !accept(row)) continue;
++				out.set(id, row);
++			}
++		}
++		return out;
++	}
++
++	#l0RowsByIds(ids: readonly number[], owner: string, sessionScope: SessionId | null): Map<number, Row> {
++		const out = new Map<number, Row>();
++		if (ids.length === 0 || !this.#schema.hasTable("l0")) return out;
++		const unique = [...new Set(ids)];
++		const sessionClause = sessionScope !== null && this.#schema.hasColumn("l0", "session_id") ? " AND session_id = ?" : "";
++		const purgeClause = this.#schema.hasColumn("l0", "purge_at") ? " AND purge_at IS NULL" : "";
++		for (let offset = 0; offset < unique.length; offset += CHUNK) {
++			const chunk = unique.slice(offset, offset + CHUNK);
++			const placeholders = chunk.map(() => "?").join(", ");
++			const params: (string | number)[] = [owner];
++			if (sessionScope !== null && this.#schema.hasColumn("l0", "session_id")) params.push(sessionScope);
++			params.push(...chunk);
++			const rows = this.#connection.db
++				.prepare(
++					`SELECT * FROM l0 WHERE identity_id = ?${sessionClause}${purgeClause} AND id IN (${placeholders})`
++				)
++				.all(...params) as readonly Row[];
++			for (const row of rows) {
++				const id = finiteNumber(row["id"]);
++				if (id === null || !Number.isInteger(id)) continue;
++				out.set(id, row);
++			}
++		}
++		return out;
++	}
++
++	#eventIdsForFacts(factIds: readonly number[]): Map<number, number> {
++		const out = new Map<number, number>();
++		if (factIds.length === 0 || !this.#schema.hasTable("event_facts")) return out;
++		const columns = this.#schema.columnsOf("event_facts");
++		if (!columns.includes("fact_id") || !columns.includes("event_id")) return out;
++		for (let offset = 0; offset < factIds.length; offset += CHUNK) {
++			const chunk = factIds.slice(offset, offset + CHUNK);
++			const placeholders = chunk.map(() => "?").join(", ");
++			const rows = this.#connection.db
++				.prepare(
++					`SELECT fact_id, MIN(event_id) AS event_id FROM event_facts WHERE fact_id IN (${placeholders}) GROUP BY fact_id`
++				)
++				.all(...chunk) as readonly Row[];
++			for (const row of rows) {
++				const factId = finiteNumber(row["fact_id"]);
++				const eventId = finiteNumber(row["event_id"]);
++				if (factId === null || eventId === null) continue;
++				out.set(factId, eventId);
++			}
++		}
++		return out;
++	}
++
++	#turnsOfL0Range(owner: string, sessionScope: SessionId | null, from: number, to: number): readonly number[] {
++		if (!this.#schema.hasTable("l0")) return [];
++		const sessionClause = sessionScope !== null && this.#schema.hasColumn("l0", "session_id") ? " AND session_id = ?" : "";
++		const params: (string | number)[] = [from, to, owner];
++		if (sessionScope !== null && this.#schema.hasColumn("l0", "session_id")) params.push(sessionScope);
++		const rows = this.#connection.db
++			.prepare(
++				`SELECT DISTINCT turn FROM l0 WHERE id >= ? AND id <= ? AND identity_id = ?${sessionClause} ORDER BY turn ASC`
++			)
++			.all(...params) as readonly Row[];
++		const turns: number[] = [];
++		for (const row of rows) {
++			const turn = finiteNumber(row["turn"]);
++			if (turn !== null && Number.isInteger(turn) && turn >= 0) turns.push(turn);
++		}
++		return turns;
++	}
++
++	#eventCoveringL0(owner: string, l0Id: number): number | null {
++		if (!this.#schema.hasTable("events")) return null;
++		const columns = this.#schema.columnsOf("events");
++		if (!columns.includes("l0_from") || !columns.includes("l0_to")) return null;
++		const statusClause = columns.includes("status") ? " AND status = 'active'" : "";
++		const row = this.#connection.db
++			.prepare(
++				`SELECT id FROM events WHERE identity_id = ? AND l0_from <= ? AND l0_to >= ?${statusClause} ORDER BY id ASC LIMIT 1`
++			)
++			.get(owner, l0Id, l0Id) as Row | undefined;
++		if (!row) return null;
++		const id = finiteNumber(row["id"]);
++		return id !== null && Number.isInteger(id) ? id : null;
++	}
++
++	#factCard(
++		row: Row,
++		linkedEventId: number | null,
++		now: number | null,
++		turnsForRange: (from: number, to: number) => readonly number[]
++	): EvidenceCard | null {
++		const id = finiteNumber(row["id"]);
++		const rawText = textValue(row["text"]);
++		if (id === null || rawText === null) return null;
++		const rawKind = textValue(row["kind"]) ?? "fact";
++		const status = textValue(row["status"]) ?? "active";
++		const resolvedAt = finiteNumber(row["resolved_at"]);
++		const isOpenPlan = rawKind === "plan" && resolvedAt === null;
++		const kind: EvidenceKind =
++			isOpenPlan
++				? "plan"
++				: rawKind === "preference" || rawKind === "instruction"
++					? "preference"
++					: "fact";
++		const evidence = parseJsonObject(row["evidence"]);
++		const certainty: EvidenceCertainty = status === "superseded" ? "outdated" : certaintyFromEvidence(evidence);
++		const created = finiteNumber(row["created_at"]);
++		const updated = finiteNumber(row["updated_at"]);
++		const expires = finiteNumber(row["expires_at"]);
++		const dueFrom = finiteNumber(row["due_from"]);
++
++		let time: EvidenceTime | undefined;
++		const anchor = updated ?? created;
++		if (anchor !== null) time = { at: anchor };
++		const dueActive = status !== "superseded" && status !== "pending_delete" && resolvedAt === null;
++		if (dueActive && (expires !== null || dueFrom !== null)) {
++			const dueAt = expires ?? dueFrom;
++			const precision = parseDuePrecision(evidence?.["duePrecision"]);
++			time = {
++				...(time ? { at: time.at } : {}),
++				...(dueAt !== null ? { dueAt } : {}),
++				...(precision !== undefined ? { duePrecision: precision } : {})
++			};
++		}
++
++		const flags: {
++			pinned?: boolean;
++			dueToday?: boolean;
++			overdue?: boolean;
++			unresolved?: boolean;
++		} = {};
++		if (row["pinned"] === 1 || row["pinned"] === true) flags.pinned = true;
++		if (dueActive) {
++			if (isOpenPlan) flags.unresolved = true;
++			if (now !== null) {
++				if (expires !== null && expires < now) flags.overdue = true;
++				else if (dueFrom !== null && dueFrom <= now && (expires === null || now <= expires)) {
++					flags.dueToday = true;
++				}
++			}
++		}
++		const mergedFlags: EvidenceFlags | undefined = Object.keys(flags).length > 0 ? flags : undefined;
++
++		const range = sourceIdRange(row["source_ids"]);
++		const sourceTurns = range ? [...turnsForRange(range[0], range[1])] : [];
++		const topics = topicsOf(textValue(row["aliases"]), textValue(row["tags"]));
++		const salience = clamp01(finiteNumber(row["salience"]) ?? 0.5);
++
++		return {
++			ref: { layer: "fact", id: String(id) },
++			kind,
++			text: normalizeText(rawText),
++			...(time ? { time } : {}),
++			certainty,
++			salience,
++			sourceTurns,
++			clusterKey: linkedEventId !== null ? `event:${linkedEventId}` : `fact:${id}`,
++			...(topics ? { topics } : {}),
++			...(mergedFlags ? { flags: mergedFlags } : {})
++		};
++	}
++
++	#eventCard(
++		row: Row,
++		turnsForRange: (from: number, to: number) => readonly number[]
++	): EvidenceCard | null {
++		const id = finiteNumber(row["id"]);
++		if (id === null) return null;
++		const title = textValue(row["title"]);
++		const summary = textValue(row["summary"]);
++		const rawText = summary && summary.trim().length > 0 ? summary : title;
++		if (rawText === null || rawText.trim().length === 0) return null;
++		const status = textValue(row["status"]) ?? "active";
++		const started = finiteNumber(row["started_at"]);
++		const ended = finiteNumber(row["ended_at"]);
++		let time: EvidenceTime | undefined;
++		if (started !== null && ended !== null && ended > started) time = { from: started, to: ended };
++		else if (started !== null) time = { at: started };
++		else if (ended !== null) time = { at: ended };
++		const from = finiteNumber(row["l0_from"]);
++		const to = finiteNumber(row["l0_to"]);
++		const sourceTurns =
++			from !== null && to !== null && Number.isInteger(from) && Number.isInteger(to) && from <= to
++				? [...turnsForRange(from, to)]
++				: [];
++		const topics = topicsOf(textValue(row["aliases"]));
++		const salience = clamp01(finiteNumber(row["salience"]) ?? 0.5);
++		return {
++			ref: { layer: "event", id: String(id) },
++			kind: "event",
++			text: normalizeText(rawText),
++			...(time ? { time } : {}),
++			certainty: status === "archived" ? "outdated" : "inferred",
++			salience,
++			sourceTurns,
++			clusterKey: `event:${id}`,
++			...(topics ? { topics } : {})
++		};
++	}
++
++	#preferenceCard(
++		row: Row,
++		turnsForRange: (from: number, to: number) => readonly number[]
++	): EvidenceCard | null {
++		const id = finiteNumber(row["id"]);
++		const rawText = textValue(row["text"]);
++		if (id === null || rawText === null) return null;
++		const created = finiteNumber(row["created_at"]);
++		const sourceL0 = finiteNumber(row["source_l0"]);
++		const sourceTurns =
++			sourceL0 !== null && Number.isInteger(sourceL0) && sourceL0 >= 0
++				? [...turnsForRange(sourceL0, sourceL0)]
++				: [];
++		return {
++			ref: { layer: "preference", id: String(id) },
++			kind: "preference",
++			text: normalizeText(rawText),
++			...(created !== null ? { time: { at: created } } : {}),
++			certainty: "stated",
++			salience: 0.5,
++			sourceTurns,
++			clusterKey: `pref:${id}`
++		};
++	}
++
++	#l0Card(row: Row, id: number, owner: string, sessionScope: SessionId | null): EvidenceCard | null {
++		const turn = rawTurnFromRow(row);
++		if (sessionScope !== null && turn.sessionId !== sessionScope) return null;
++		const covering = this.#eventCoveringL0(owner, id);
++		const text = truncateChars(normalizeText(turn.text), MAX_QUOTE_CHARS);
++		if (text.length === 0) return null;
++		return {
++			ref: { layer: "l0", id: String(id) },
++			kind: "quote",
++			text,
++			time: { at: turn.at },
++			certainty: "stated",
++			salience: 0.4,
++			sourceTurns: Number.isInteger(turn.turn) && turn.turn >= 0 ? [turn.turn] : [],
++			clusterKey: covering !== null ? `event:${covering}` : `l0:${id}`
++		};
++	}
++
++	#docCard(row: Row): EvidenceCard | null {
++		const id = finiteNumber(row["id"]);
++		if (id === null) return null;
++		const title = textValue(row["title"]) ?? "";
++		const body = textValue(row["body"]) ?? "";
++		const joined = title.trim().length > 0 ? (body.trim().length > 0 ? `${title}：${body}` : title) : body;
++		const text = truncateChars(normalizeText(joined), MAX_DOC_CHARS);
++		if (text.length === 0) return null;
++		const updated = finiteNumber(row["updated_at"]);
++		const created = finiteNumber(row["created_at"]);
++		const anchor = updated ?? created;
++		return {
++			ref: { layer: "doc", id: String(id) },
++			kind: "doc",
++			text,
++			...(anchor !== null ? { time: { at: anchor } } : {}),
++			certainty: "inferred",
++			salience: 0.5,
++			sourceTurns: [],
++			clusterKey: `doc:${id}`
++		};
++	}
++}
+diff --git a/next-src-6d11c44/src/infrastructure/storage/recall-store.ts b/next-src-6d11c44/src/infrastructure/storage/recall-store.ts
+new file mode 100644
+index 0000000..710d660
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/storage/recall-store.ts
+@@ -0,0 +1,311 @@
++import { DataCorruption, InvalidArgument } from "../../domain/errors.js";
++import type { AccessScope } from "../../domain/access.js";
++import type { SessionId } from "../../domain/ids.js";
++import type { LayerRef } from "../../domain/types.js";
++import type { RecallHit } from "../../application/ports/recall-channel.js";
++import type { SqliteConnection } from "./connection.js";
++import { readStorageSchema, type StorageSchema } from "./schema.js";
++import { authorizeSessionScope } from "./scope-guard.js";
++
++/**
++ * 只读检索查询层（SQL 唯一出口仍在 `infrastructure/storage/`）。
++ *
++ * 提供给 `infrastructure/retrieval/` 的通道实现使用：
++ *   - 所有查询先经 `authorizeSessionScope(scope, sessionId)` 得到归属身份，
++ *     再以 `WHERE identity_id = ?` 过滤；通道只拿到 ref/score，不接触 identityId。
++ *   - 只做**读**；`SqliteRecallStore` 只接受只读连接。
++ *   - 对 v1–v12 的兼容：缺表/缺列（旧 schema）按能力降级为空结果或省略该过滤器，
++ *     不做任何迁移/写操作。
++ *   - 不返回原文给调用方（除到期分类所需的数值列）；原文统一由
++ *     `SqliteEvidenceReader.loadCards` 物化成证据卡。
++ */
++
++export interface EntityRefHit {
++	readonly ref: LayerRef;
++	/** 命中的不同关键词个数（用于通道内排序，不是跨通道分数）。 */
++	readonly matched: number;
++}
++
++export interface DueFactRow {
++	readonly id: number;
++	readonly kind: string | null;
++	readonly dueFrom: number | null;
++	readonly expiresAt: number | null;
++}
++
++const FTS_WEIGHTS: Readonly<Record<string, Readonly<Record<string, number>>>> = Object.freeze({
++	facts_fts: { tokens: 5, text: 1, tags: 2, alias_tokens: 5 },
++	events_fts: { tokens: 5, title: 1, summary: 1, body: 0 },
++	preferences_fts: { tokens: 5, text: 1 },
++	l0_fts: { tokens: 5, text: 1 }
++});
++
++function safeLimit(limit: number, cap = 500): number {
++	if (!Number.isInteger(limit) || limit < 1) {
++		throw new InvalidArgument("limit 必须为正整数", { limit });
++	}
++	return Math.min(limit, cap);
++}
++
++function finiteOrNull(value: unknown): number | null {
++	return typeof value === "number" && Number.isFinite(value) ? value : null;
++}
++
++function escapeLike(value: string): string {
++	return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
++}
++
++interface ScoreRow {
++	readonly id?: unknown;
++	readonly score?: unknown;
++}
++
++export class SqliteRecallStore {
++	readonly #connection: SqliteConnection;
++	readonly #schema: StorageSchema;
++
++	constructor(connection: SqliteConnection) {
++		if (!connection.readOnly) {
++			throw new DataCorruption("SqliteRecallStore 只接受只读连接（G-02）");
++		}
++		this.#connection = connection;
++		this.#schema = readStorageSchema(connection.db, connection.schemaVersion);
++	}
++
++	get schema(): StorageSchema {
++		return this.#schema;
++	}
++
++	/**
++	 * FTS5 的 `bm25(table, w1, ...)` 参数：按实际列名映射权重（旧 schema 列少时
++	 * 自动少传参数，不会因 arity 不符报错）。表不存在返回 null（该层不参与）。
++	 */
++	#bm25(ftsTable: string): string | null {
++		if (!this.#schema.hasTable(ftsTable)) return null;
++		const columns = this.#schema.columnsOf(ftsTable);
++		if (columns.length === 0) return null;
++		const desired = FTS_WEIGHTS[ftsTable] ?? {};
++		const weights = columns.map((column) => String(desired[column] ?? 1));
++		return `bm25(${ftsTable}, ${weights.join(", ")})`;
++	}
++
++	#flagClause(table: string, alias: string): string {
++		const clauses: string[] = [];
++		if (this.#schema.hasColumn(table, "status")) {
++			clauses.push(
++				table === "events" ? `${alias}.status = 'active'` : `${alias}.status IN ('active','disputed')`
++			);
++		}
++		if (this.#schema.hasColumn(table, "isolated")) clauses.push(`${alias}.isolated = 0`);
++		if (table === "preferences" && this.#schema.hasColumn(table, "active")) {
++			clauses.push(`${alias}.active = 1`);
++		}
++		if (table === "l0" && this.#schema.hasColumn(table, "purge_at")) {
++			clauses.push(`${alias}.purge_at IS NULL`);
++		}
++		return clauses.map((clause) => ` AND ${clause}`).join("");
++	}
++
++	#ftsHits(
++		sql: string,
++		params: readonly (string | number)[],
++		layer: LayerRef["layer"],
++		limit: number
++	): readonly RecallHit[] {
++		let rows: readonly ScoreRow[];
++		try {
++			rows = this.#connection.db.prepare(sql).all(...params) as readonly ScoreRow[];
++		} catch (error) {
++			/* 损坏的 FTS 影子表按数据问题上报，不静默吞掉（旧库可运行 memory_doctor）。 */
++			throw new DataCorruption(`FTS 查询失败（${layer}）`, {
++				layer,
++				cause: error instanceof Error ? error.name : "unknown"
++			});
++		}
++		const hits: RecallHit[] = [];
++		for (const row of rows) {
++			const id = row.id;
++			const score = row.score;
++			if (typeof id !== "number" || !Number.isInteger(id)) continue;
++			if (typeof score !== "number" || !Number.isFinite(score)) continue;
++			hits.push({ ref: { layer, id: String(id) }, score: Math.max(1e-9, -score) });
++			if (hits.length >= limit) break;
++		}
++		return hits;
++	}
++
++	searchFactsFts(
++		scope: AccessScope,
++		sessionId: SessionId,
++		match: string,
++		limit: number
++	): readonly RecallHit[] {
++		const owner = authorizeSessionScope(this.#connection, this.#schema, scope, sessionId);
++		if (match.trim().length === 0) return [];
++		const max = safeLimit(limit);
++		const bm25 = this.#bm25("facts_fts");
++		if (bm25 === null || !this.#schema.hasTable("facts")) return [];
++		const sql = `SELECT f.id AS id, ${bm25} AS score
++			FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid
++			WHERE facts_fts MATCH ? AND f.identity_id = ?${this.#flagClause("facts", "f")}
++			ORDER BY score ASC LIMIT ?`;
++		return this.#ftsHits(sql, [match, owner, max], "fact", max);
++	}
++
++	searchEventsFts(
++		scope: AccessScope,
++		sessionId: SessionId,
++		match: string,
++		limit: number
++	): readonly RecallHit[] {
++		const owner = authorizeSessionScope(this.#connection, this.#schema, scope, sessionId);
++		if (match.trim().length === 0) return [];
++		const max = safeLimit(limit);
++		const bm25 = this.#bm25("events_fts");
++		if (bm25 === null || !this.#schema.hasTable("events")) return [];
++		const sql = `SELECT e.id AS id, ${bm25} AS score
++			FROM events_fts JOIN events e ON e.id = events_fts.rowid
++			WHERE events_fts MATCH ? AND e.identity_id = ?${this.#flagClause("events", "e")}
++			ORDER BY score ASC LIMIT ?`;
++		return this.#ftsHits(sql, [match, owner, max], "event", max);
++	}
++
++	searchPreferencesFts(
++		scope: AccessScope,
++		sessionId: SessionId,
++		match: string,
++		limit: number
++	): readonly RecallHit[] {
++		const owner = authorizeSessionScope(this.#connection, this.#schema, scope, sessionId);
++		if (match.trim().length === 0) return [];
++		const max = safeLimit(limit);
++		const bm25 = this.#bm25("preferences_fts");
++		if (bm25 === null || !this.#schema.hasTable("preferences")) return [];
++		const sql = `SELECT p.id AS id, ${bm25} AS score
++			FROM preferences_fts JOIN preferences p ON p.id = preferences_fts.rowid
++			WHERE preferences_fts MATCH ? AND p.identity_id = ?${this.#flagClause("preferences", "p")}
++			ORDER BY score ASC LIMIT ?`;
++		return this.#ftsHits(sql, [match, owner, max], "preference", max);
++	}
++
++	searchL0Fts(
++		scope: AccessScope,
++		sessionId: SessionId,
++		match: string,
++		limit: number
++	): readonly RecallHit[] {
++		const owner = authorizeSessionScope(this.#connection, this.#schema, scope, sessionId);
++		if (match.trim().length === 0) return [];
++		const max = safeLimit(limit);
++		const bm25 = this.#bm25("l0_fts");
++		if (bm25 === null || !this.#schema.hasTable("l0")) return [];
++		if (!this.#schema.hasColumn("l0", "session_id")) return [];
++		const sql = `SELECT l.id AS id, ${bm25} AS score
++			FROM l0_fts JOIN l0 l ON l.id = l0_fts.rowid
++			WHERE l0_fts MATCH ? AND l.identity_id = ? AND l.session_id = ?${this.#flagClause("l0", "l")}
++			ORDER BY score ASC LIMIT ?`;
++		return this.#ftsHits(sql, [match, owner, sessionId, max], "l0", max);
++	}
++
++	/**
++	 * 实体/主题聚合扫描：按「token 精确成员」命中关键词的整行集合（不按 BM25 top-k 截断）。
++	 * 用于聚合题（「一共几次/哪些」）把同主题的全部事实/事件/偏好列出来，也用于
++	 * 普通题补足被 FTS 排名漏掉的相关条目（通道会限量）。
++	 */
++	#entityHits(
++		scope: AccessScope,
++		sessionId: SessionId,
++		table: "facts" | "events" | "preferences",
++		layer: LayerRef["layer"],
++		keywords: readonly string[],
++		cap: number,
++		blobCandidates: readonly string[]
++	): readonly EntityRefHit[] {
++		const owner = authorizeSessionScope(this.#connection, this.#schema, scope, sessionId);
++		const max = safeLimit(cap);
++		if (!this.#schema.hasTable(table)) return [];
++		const terms = [...new Set(keywords.map((kw) => kw.trim().toLowerCase()).filter((kw) => kw.length > 0))];
++		if (terms.length === 0) return [];
++		const columns = this.#schema.columnsOf(table);
++		const blobColumns = blobCandidates.filter((column) => columns.includes(column));
++		if (blobColumns.length === 0) return [];
++		const alias = table === "facts" ? "f" : table === "events" ? "e" : "p";
++		const blobSql = blobColumns.map((column) => `COALESCE(${alias}.${column}, '')`).join(" || ' ' || ");
++		const paddedBlob = `lower(' ' || (${blobSql}) || ' ')`;
++		const patterns = terms.map((term) => `% ${escapeLike(term)} %`);
++		/* 匹配计数与过滤都在 SQL 里做，LIMIT 才不会先截掉 id 靠后的命中行。 */
++		const likeClauses = patterns.map(() => `${paddedBlob} LIKE ? ESCAPE '\\'`);
++		const where = [
++			`${alias}.identity_id = ?${this.#flagClause(table, alias)}`,
++			`(${likeClauses.join(" OR ")})`
++		];
++		const sql = `SELECT ${alias}.id AS id, (${likeClauses.map((clause) => `(${clause})`).join(" + ")}) AS matched
++			FROM ${table} ${alias}
++			WHERE ${where.join(" AND ")}
++			ORDER BY matched DESC, ${alias}.id ASC
++			LIMIT ?`;
++		const rows = this.#connection.db
++			.prepare(sql)
++			.all(...patterns, owner, ...patterns, max) as readonly { readonly id?: unknown; readonly matched?: unknown }[];
++		const out: { readonly id: number; readonly matched: number }[] = [];
++		for (const row of rows) {
++			if (typeof row.id !== "number" || !Number.isInteger(row.id)) continue;
++			const matched = typeof row.matched === "number" && Number.isFinite(row.matched) ? row.matched : 0;
++			if (matched <= 0) continue;
++			out.push({ id: row.id, matched });
++		}
++		out.sort((a, b) => (b.matched !== a.matched ? b.matched - a.matched : a.id - b.id));
++		return out.slice(0, max).map((row) => ({ ref: { layer, id: String(row.id) }, matched: row.matched }));
++	}
++
++	entityFacts(scope: AccessScope, sessionId: SessionId, keywords: readonly string[], cap: number): readonly EntityRefHit[] {
++		return this.#entityHits(scope, sessionId, "facts", "fact", keywords, cap, ["tokens", "aliases", "tags", "alias_tokens"]);
++	}
++
++	entityEvents(scope: AccessScope, sessionId: SessionId, keywords: readonly string[], cap: number): readonly EntityRefHit[] {
++		return this.#entityHits(scope, sessionId, "events", "event", keywords, cap, ["tokens", "aliases", "title"]);
++	}
++
++	entityPreferences(scope: AccessScope, sessionId: SessionId, keywords: readonly string[], cap: number): readonly EntityRefHit[] {
++		return this.#entityHits(scope, sessionId, "preferences", "preference", keywords, cap, ["tokens"]);
++	}
++
++	/**
++	 * 到期/约定候选（不看查询词）：未结的 plan 或带期限列的活跃事实。
++	 * 窗口分类留给通道（同一 `now` 口径）；这里只取数值与 ref。
++	 */
++	dueFacts(scope: AccessScope, sessionId: SessionId): readonly DueFactRow[] {
++		const owner = authorizeSessionScope(this.#connection, this.#schema, scope, sessionId);
++		if (!this.#schema.hasTable("facts")) return [];
++		const columns = this.#schema.columnsOf("facts");
++		const has = (column: string): boolean => columns.includes(column);
++		const select = [
++			"f.id AS id",
++			has("kind") ? "f.kind AS kind" : "NULL AS kind",
++			has("due_from") ? "f.due_from AS due_from" : "NULL AS due_from",
++			has("expires_at") ? "f.expires_at AS expires_at" : "NULL AS expires_at"
++		];
++		const where = [`f.identity_id = ?${this.#flagClause("facts", "f")}`];
++		if (has("resolved_at")) where.push("f.resolved_at IS NULL");
++		const dueClauses: string[] = [];
++		if (has("kind")) dueClauses.push("f.kind = 'plan'");
++		if (has("expires_at")) dueClauses.push("f.expires_at IS NOT NULL");
++		if (has("due_from")) dueClauses.push("f.due_from IS NOT NULL");
++		if (dueClauses.length === 0) return [];
++		where.push(`(${dueClauses.join(" OR ")})`);
++		const rows = this.#connection.db
++			.prepare(`SELECT ${select.join(", ")} FROM facts f WHERE ${where.join(" AND ")} ORDER BY f.id ASC LIMIT 500`)
++			.all(owner) as readonly Record<string, unknown>[];
++		const out: DueFactRow[] = [];
++		for (const row of rows) {
++			if (typeof row.id !== "number" || !Number.isInteger(row.id)) continue;
++			out.push({
++				id: row.id,
++				kind: typeof row.kind === "string" ? row.kind : null,
++				dueFrom: finiteOrNull(row.due_from),
++				expiresAt: finiteOrNull(row.expires_at)
++			});
++		}
++		return out;
++	}
++}
+diff --git a/next-src-6d11c44/src/infrastructure/storage/scope-guard.ts b/next-src-6d11c44/src/infrastructure/storage/scope-guard.ts
+new file mode 100644
+index 0000000..366acb6
+--- /dev/null
++++ b/next-src-6d11c44/src/infrastructure/storage/scope-guard.ts
+@@ -0,0 +1,68 @@
++import { DataCorruption, Unauthorized } from "../../domain/errors.js";
++import { isTrustedScope, mayRead, type AccessScope } from "../../domain/access.js";
++import { toIdentityId, type IdentityId, type SessionId } from "../../domain/ids.js";
++import type { SqliteConnection } from "./connection.js";
++import type { StorageSchema } from "./schema.js";
++import { sessionOwnerFromRow } from "./rows.js";
++
++/**
++ * 只读检索/物化共用的授权闸门（SQL 存储层内部）。
++ *
++ * 语义与 `SqliteMemoryRepository` 一致（P1 口径）：
++ *   - `scope` 必须由可信授权流程签发（`isTrustedScope`）；
++ *   - 带 `sessionId` 的 scope 只能访问同一个会话；
++ *   - 会话真实归属取自 `sessions.identity_id`，再以 `mayRead` 判定；
++ *   - 缺会话与无权读取统一 `Unauthorized`（不泄露会话是否存在）。
++ *
++ * 对「身份级记忆」（facts/events/preferences/docs）的读取：
++ *   - 有会话上下文时读到该会话归属身份的记忆（master 经 `mayRead` 可跨身份读）；
++ *   - 没有会话上下文时只读 `scope.identityId` 自己的记忆。
++ * 通道与读取实现只接收 `scope/sessionId`，不自行拼 identity 条件。
++ */
++
++export function authorizeSessionScope(
++	connection: SqliteConnection,
++	schema: StorageSchema,
++	scope: AccessScope,
++	sessionId: SessionId
++): IdentityId {
++	if (!isTrustedScope(scope)) {
++		throw new Unauthorized("访问范围未经可信授权流程签发");
++	}
++	if (scope.sessionId !== null && scope.sessionId !== sessionId) {
++		throw new Unauthorized("没有读取该会话记忆的权限");
++	}
++	if (!schema.hasTable("sessions")) {
++		throw new DataCorruption("sessions 表不存在，无法校验会话归属");
++	}
++	const row = connection.db.prepare("SELECT identity_id FROM sessions WHERE session_id = ?").get(sessionId);
++	if (row === undefined) {
++		throw new Unauthorized("没有读取该会话记忆的权限");
++	}
++	const rawOwner = sessionOwnerFromRow(row as Record<string, unknown>);
++	let owner: IdentityId;
++	try {
++		owner = toIdentityId(rawOwner);
++	} catch {
++		throw new DataCorruption("sessions.identity_id 非法", { sessionId });
++	}
++	if (!mayRead(scope, owner)) {
++		throw new Unauthorized("没有读取该会话记忆的权限");
++	}
++	return owner;
++}
++
++/** `loadCards` 的读取主体：有会话上下文时先校验会话，否则读到 scope 自己的身份。 */
++export function authorizeReadScope(
++	connection: SqliteConnection,
++	schema: StorageSchema,
++	scope: AccessScope
++): IdentityId {
++	if (!isTrustedScope(scope)) {
++		throw new Unauthorized("访问范围未经可信授权流程签发");
++	}
++	if (scope.sessionId !== null) {
++		return authorizeSessionScope(connection, schema, scope, scope.sessionId);
++	}
++	return scope.identityId;
++}
+diff --git a/next-src-6d11c44/src/infrastructure/storage/sqlite-memory-repository.ts b/next-src-6d11c44/src/infrastructure/storage/sqlite-memory-repository.ts
+index 4a57302..c015f61 100644
+--- a/next-src-6d11c44/src/infrastructure/storage/sqlite-memory-repository.ts
++++ b/next-src-6d11c44/src/infrastructure/storage/sqlite-memory-repository.ts
+@@ -43,6 +43,7 @@ const DERIVED_LAYER_TODO = [
+ const LAYER_TABLE: Readonly<Partial<Record<MemoryLayer, string>>> = Object.freeze({
+ 	l0: "l0",
+ 	fact: "facts",
++	preference: "preferences",
+ 	event: "events",
+ 	archive: "arc_event",
+ 	doc: "loom_docs"
+diff --git a/next-src-6d11c44/test/retrieval.test.mjs b/next-src-6d11c44/test/retrieval.test.mjs
+new file mode 100644
+index 0000000..72caba5
+--- /dev/null
++++ b/next-src-6d11c44/test/retrieval.test.mjs
+@@ -0,0 +1,492 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { DatabaseSync } from 'node:sqlite';
++import {
++	LoomConfig,
++	MAX_MEMORY_PROMPT_TOKENS,
++	createLoomNext,
++	createMemoryContextService,
++	defaultLoomConfig,
++	planQuery,
++	silentLogger
++} from '../dist/index.js';
++import { contextAuthorizer } from '../dist/application/ports/authorizer.js';
++import { openExistingDatabase } from '../dist/infrastructure/storage/connection.js';
++import { READABLE_SCHEMA_VERSIONS } from '../dist/infrastructure/storage/schema.js';
++import { SqliteRecallStore } from '../dist/infrastructure/storage/recall-store.js';
++import { SqliteEvidenceReader } from '../dist/infrastructure/storage/evidence-reader.js';
++import { compileLooseMatch, compileStrictMatch } from '../dist/infrastructure/retrieval/fts-query.js';
++import { LexicalChannel } from '../dist/infrastructure/retrieval/lexical-channel.js';
++import { StructuredDueChannel } from '../dist/infrastructure/retrieval/structured-due-channel.js';
++import { EntityAggregateChannel } from '../dist/infrastructure/retrieval/entity-aggregate-channel.js';
++import { HeuristicTokenCounter } from '../dist/infrastructure/tokens/heuristic-token-counter.js';
++
++const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
++const FIXTURE = join(ROOT, '..', 'snapshot', 'fixture', 'base.db');
++
++/* 2026-01-16 窗口内（Asia/Shanghai）：F3 在到期窗口、F4 已过期、F5 未到期。 */
++const NOW = 1768520000000;
++
++function scopeOf(subject, sessionId, isMaster = false) {
++	return contextAuthorizer().resolve({ subject, sessionId, isMaster, source: 'test:p2b' });
++}
++
++function withFixtureCopy(fn, mutate) {
++	const dir = mkdtempSync(join(tmpdir(), 'loom-p2b-'));
++	const path = join(dir, 'memory.db');
++	copyFileSync(FIXTURE, path);
++	if (mutate) {
++		const db = new DatabaseSync(path);
++		try {
++			mutate(db);
++		} finally {
++			db.close();
++		}
++	}
++	return Promise.resolve()
++		.then(() => fn({ dir, path }))
++		.finally(() => rmSync(dir, { recursive: true, force: true }));
++}
++
++async function withOpenDb(path, fn) {
++	const connection = openExistingDatabase({ path, readOnly: true, knownSchemaVersions: READABLE_SCHEMA_VERSIONS });
++	try {
++		return await fn(connection);
++	} finally {
++		connection.close();
++	}
++}
++
++function makeDb(path, version, statements) {
++	const db = new DatabaseSync(path);
++	try {
++		db.exec(statements);
++		db.exec(`PRAGMA user_version = ${version}`);
++	} finally {
++		db.close();
++	}
++}
++
++function requestFor(scope, sessionId, query, now = NOW, limit = 40) {
++	return { scope, sessionId, query, now, plan: planQuery(query, now), limit };
++}
++
++function keysOf(hits) {
++	return hits.map((hit) => `${hit.ref.layer}:${hit.ref.id}`);
++}
++
++test('FTS 表达式编译：逐词引号、严格 AND / 宽松 OR、去重、过滤无 token 字符、截断上限', () => {
++	assert.equal(compileStrictMatch(['过敏']), '"过敏"');
++	assert.equal(compileStrictMatch(['香菜', '过敏', '香菜', '  ']), '"香菜" AND "过敏"');
++	assert.equal(compileLooseMatch(['香菜', '过敏', '外卖']), '"香菜" OR "过敏" OR "外卖"');
++	assert.equal(compileStrictMatch(['a"b']), '"a""b"', '双引号必须转义，不能逃出短语');
++	assert.equal(compileStrictMatch(['---', '，', '']), '', '纯标点不能产生 FTS 语法');
++	assert.equal(compileStrictMatch([' ']), '');
++	const many = Array.from({ length: 30 }, (_, i) => `w${i}`);
++	assert.equal(compileStrictMatch(many).split(' AND ').length, 24);
++	assert.equal(compileLooseMatch(many).split(' OR ').length, 12);
++});
++
++test('lexical 通道：严格 AND 查四张 FTS 表，按 BM25 排序，合并去重且限量', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		await withOpenDb(path, async (connection) => {
++			const channel = new LexicalChannel(new SqliteRecallStore(connection));
++			assert.equal(channel.name, 'lexical');
++			const scope = scopeOf('master', 's-master');
++			const hits = await channel.recall(requestFor(scope, 's-master', '我对什么过敏'));
++			assert.deepEqual(keysOf(hits), ['l0:3', 'fact:2', 'event:4']);
++			assert.ok(hits.every((hit) => Number.isFinite(hit.score) && hit.score > 0));
++			assert.ok(hits[0].score >= hits[1].score && hits[1].score >= hits[2].score);
++			assert.equal((await channel.recall(requestFor(scope, 's-master', '我对什么过敏', NOW, 1))).length, 1);
++			assert.deepEqual(await channel.recall(requestFor(scope, 's-master', '你好')), []);
++		});
++	});
++});
++
++test('lexical 通道：严格命中不足 3 条时放宽 OR，并用 0.25 包含度守卫压掉单词噪声', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		await withOpenDb(path, async (connection) => {
++			const store = new SqliteRecallStore(connection);
++			const channel = new LexicalChannel(store);
++			const scope = scopeOf('master', 's-master');
++			/* 8 个关键词，严格 AND 无命中；F2/E4 命中 4 个通过守卫，P2 只命中 1 个被守卫压掉。 */
++			const query = '我一共对香菜过敏几次';
++			const plan = planQuery(query, NOW);
++			assert.equal(plan.aggregate, true);
++			const hits = await channel.recall({ ...requestFor(scope, 's-master', query), plan });
++			assert.deepEqual(keysOf(hits), ['fact:2', 'event:4']);
++			/* 同一查询实体通道能看到 P2（它不依赖 BM25/守卫），说明拒绝来自词法守卫。 */
++			const entity = new EntityAggregateChannel(store);
++			const entityHits = await entity.recall({ ...requestFor(scope, 's-master', query), plan });
++			assert.ok(keysOf(entityHits).includes('preference:2'));
++		});
++	});
++});
++
++test('lexical 通道：身份隔离与会话隔离（过滤在存储层执行，越权 scope 抛 Unauthorized）', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		await withOpenDb(path, async (connection) => {
++			const channel = new LexicalChannel(new SqliteRecallStore(connection));
++			const lin = scopeOf('id-lin', 's-lin');
++			assert.deepEqual(await channel.recall(requestFor(lin, 's-lin', '我对什么过敏')), []);
++			assert.ok(keysOf(await channel.recall(requestFor(lin, 's-lin', '手冲咖啡'))).includes('fact:8'));
++
++			const master = scopeOf('master', 's-master');
++			const masterHits = keysOf(await channel.recall(requestFor(master, 's-master', '耶加雪菲')));
++			assert.equal(masterHits.includes('fact:8'), false, 'master 在 s-master 会话不能读到 id-lin 的事实');
++
++			await assert.rejects(
++				() => channel.recall(requestFor(master, 's-lin', '咖啡')),
++				(error) => error.code === 'unauthorized'
++			);
++			const untrusted = { identityId: 'master', sessionId: 's-master', isMaster: true, source: 'fake' };
++			await assert.rejects(
++				() => channel.recall(requestFor(untrusted, 's-master', '过敏')),
++				(error) => error.code === 'unauthorized'
++			);
++		});
++	});
++});
++
++test('entity 通道：聚合题与普通题都按 token 命中个数排序，cap 分别为 limit / 12', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		await withOpenDb(path, async (connection) => {
++			const store = new SqliteRecallStore(connection);
++			const channel = new EntityAggregateChannel(store);
++			assert.equal(channel.name, 'entity');
++			const scope = scopeOf('master', 's-master');
++			const aggregate = planQuery('我一共对香菜过敏几次', NOW);
++			const hits = await channel.recall({ ...requestFor(scope, 's-master', aggregate.query), plan: aggregate });
++			const keys = keysOf(hits);
++			assert.equal(keys[0], 'event:4');
++			assert.equal(keys[1], 'fact:2');
++			assert.ok(keys.includes('preference:2'));
++			assert.ok(hits[0].score >= hits[1].score && hits[1].score >= hits[2].score);
++
++			/* 普通题 cap = min(limit, 12)：传 limit=1 时每层最多取 1 条并合并为 1 条。 */
++			const normal = planQuery('香菜外卖', NOW);
++			const limited = await channel.recall({ ...requestFor(scope, 's-master', normal.query, NOW, 1), plan: normal });
++			assert.equal(limited.length, 1);
++			assert.deepEqual(await channel.recall(requestFor(scope, 's-master', '你好')), []);
++		});
++	});
++});
++
++test('entity 扫描在 SQL 内计数并排序：高 id 命中不会被 LIMIT 提前截掉（回归）', async () => {
++	const dir = mkdtempSync(join(tmpdir(), 'loom-p2b-entity-'));
++	const path = join(dir, 'mini.db');
++	try {
++		makeDb(
++			path,
++			12,
++			`
++			CREATE TABLE sessions (session_id TEXT PRIMARY KEY, identity_id TEXT NOT NULL);
++			CREATE TABLE facts (
++				id INTEGER PRIMARY KEY, identity_id TEXT NOT NULL, text TEXT NOT NULL,
++				tokens TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
++				alias_tokens TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
++				isolated INTEGER NOT NULL DEFAULT 0
++			);
++			INSERT INTO sessions VALUES ('s-a', 'u-a');
++			INSERT INTO facts (id, identity_id, text, tokens) VALUES (1, 'u-a', '无关', '无关 词');
++			INSERT INTO facts (id, identity_id, text, tokens) VALUES (2, 'u-a', '香菜', '香菜');
++			INSERT INTO facts (id, identity_id, text, tokens) VALUES (3, 'u-a', '香菜过敏', '香菜 过敏');
++			INSERT INTO facts (id, identity_id, text, tokens) VALUES (4, 'u-b', '别人的香菜过敏', '香菜 过敏');
++			`
++		);
++		await withOpenDb(path, async (connection) => {
++			const store = new SqliteRecallStore(connection);
++			const scope = scopeOf('u-a', 's-a');
++			const hits = store.entityFacts(scope, 's-a', ['香菜', '过敏'], 1);
++			assert.deepEqual(hits.map((hit) => hit.ref.id), ['3'], 'cap=1 也要选命中 2 个词的 id=3');
++			assert.equal(hits[0].matched, 2);
++
++			const channel = new LexicalChannel(store);
++			assert.deepEqual(await channel.recall(requestFor(scope, 's-a', '香菜过敏')), [], '缺 FTS 表时词法通道降级为空');
++			const due = new StructuredDueChannel(store);
++			assert.deepEqual(await due.recall(requestFor(scope, 's-a', '今天有什么安排')), [], '缺列/无到期行时为空');
++		});
++	} finally {
++		rmSync(dir, { recursive: true, force: true });
++	}
++});
++
++test('due 通道：按 now 分类 overdue > dueNow > upcoming > open，按时间与 id 稳定排序并限量', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		await withOpenDb(path, async (connection) => {
++			const channel = new StructuredDueChannel(new SqliteRecallStore(connection));
++			assert.equal(channel.name, 'due');
++			const scope = scopeOf('master', 's-master');
++			const hits = await channel.recall(requestFor(scope, 's-master', '随便问问'));
++			assert.deepEqual(keysOf(hits), ['fact:4', 'fact:3', 'fact:5']);
++			assert.deepEqual(hits.map((hit) => hit.score), [4, 3, 2]);
++			assert.deepEqual(keysOf(await channel.recall(requestFor(scope, 's-master', '随便问问', NOW, 1))), ['fact:4']);
++
++			/* 全部过期后都是 overdue，按 expires_at 升序。 */
++			const later = 1769000000000;
++			const expired = await channel.recall(requestFor(scope, 's-master', '随便问问', later));
++			assert.deepEqual(keysOf(expired), ['fact:4', 'fact:3', 'fact:5']);
++			assert.deepEqual(expired.map((hit) => hit.score), [4, 4, 4]);
++
++			/* 全部未到期（now 早于任何 due_from）。 */
++			const early = await channel.recall(requestFor(scope, 's-master', '随便问问', 1767700000000));
++			assert.deepEqual(keysOf(early), ['fact:4', 'fact:3', 'fact:5']);
++			assert.deepEqual(early.map((hit) => hit.score), [2, 2, 2]);
++
++			await assert.rejects(
++				() => channel.recall(requestFor(scope, 's-mixed', '随便问问')),
++				(error) => error.code === 'unauthorized'
++			);
++		});
++	});
++});
++
++test('due 通道分类：无日期 plan 为 open、非 plan 无日期行被忽略', async () => {
++	const rows = [
++		{ id: 1, kind: 'plan', dueFrom: null, expiresAt: null },
++		{ id: 2, kind: 'fact', dueFrom: null, expiresAt: null },
++		{ id: 3, kind: 'plan', dueFrom: NOW + 1000, expiresAt: NOW + 2000 },
++		{ id: 4, kind: 'plan', dueFrom: NOW - 1000, expiresAt: NOW + 1000 },
++		{ id: 5, kind: 'fact', dueFrom: null, expiresAt: NOW - 1000 }
++	];
++	const index = { dueFacts: () => rows };
++	const channel = new StructuredDueChannel(index);
++	const hits = await channel.recall(requestFor(scopeOf('master', 's-master'), 's-master', 'x'));
++	assert.deepEqual(keysOf(hits), ['fact:5', 'fact:4', 'fact:3', 'fact:1']);
++	assert.deepEqual(hits.map((hit) => hit.score), [4, 3, 2, 1]);
++});
++
++test('EvidenceReader：fact/event/preference/l0/doc 物化、now 驱动到期 flag、sourceTurns 与簇键', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		await withOpenDb(path, async (connection) => {
++			const reader = new SqliteEvidenceReader(connection);
++			const scope = scopeOf('master', 's-master');
++			const refs = [
++				{ layer: 'fact', id: '2' },
++				{ layer: 'fact', id: '3' },
++				{ layer: 'fact', id: '4' },
++				{ layer: 'fact', id: '6' },
++				{ layer: 'fact', id: '10' },
++				{ layer: 'fact', id: '12' },
++				{ layer: 'event', id: '4' },
++				{ layer: 'preference', id: '2' },
++				{ layer: 'preference', id: '4' },
++				{ layer: 'l0', id: '3' },
++				{ layer: 'l0', id: '9' },
++				{ layer: 'l0', id: '15' },
++				{ layer: 'doc', id: '1' }
++			];
++			const cards = await reader.loadCards(scope, refs, { now: NOW });
++			const byRef = new Map(cards.map((card) => [`${card.ref.layer}:${card.ref.id}`, card]));
++			assert.deepEqual(
++				[...byRef.keys()].sort(),
++				['doc:1', 'event:4', 'fact:10', 'fact:12', 'fact:2', 'fact:3', 'fact:4', 'fact:6', 'l0:3', 'preference:2']
++			);
++
++			const f2 = byRef.get('fact:2');
++			assert.equal(f2.kind, 'fact');
++			assert.equal(f2.certainty, 'stated');
++			assert.deepEqual(f2.sourceTurns, [2]);
++			assert.equal(f2.clusterKey, 'event:4');
++			assert.ok(f2.topics.includes('香菜过敏'));
++
++			const f3 = byRef.get('fact:3');
++			assert.equal(f3.kind, 'plan');
++			assert.equal(f3.certainty, 'stated');
++			assert.deepEqual(f3.sourceTurns, [3]);
++			assert.equal(f3.clusterKey, 'event:3');
++			assert.equal(f3.time.dueAt, 1768579199999);
++			assert.equal(f3.time.duePrecision, 'day');
++			assert.deepEqual(f3.flags, { unresolved: true, dueToday: true });
++
++			const f4 = byRef.get('fact:4');
++			assert.deepEqual(f4.flags, { unresolved: true, overdue: true });
++
++			assert.equal(byRef.get('fact:6').certainty, 'outdated');
++			assert.equal(byRef.get('fact:10').certainty, 'inferred');
++			assert.equal(byRef.get('fact:12').certainty, 'unverified');
++
++			const e4 = byRef.get('event:4');
++			assert.equal(e4.kind, 'event');
++			assert.equal(e4.certainty, 'inferred');
++			assert.deepEqual(e4.sourceTurns, [2]);
++			assert.equal(e4.clusterKey, 'event:4');
++
++			const p2 = byRef.get('preference:2');
++			assert.equal(p2.kind, 'preference');
++			assert.equal(p2.certainty, 'stated');
++			assert.deepEqual(p2.sourceTurns, [], 'source_l0 为 NULL 时不猜轮次');
++			assert.equal(p2.clusterKey, 'pref:2');
++
++			const l3 = byRef.get('l0:3');
++			assert.equal(l3.kind, 'quote');
++			assert.deepEqual(l3.sourceTurns, [2]);
++			assert.equal(l3.clusterKey, 'event:4', '被事件区间覆盖的原话归入同一簇');
++
++			const doc = byRef.get('doc:1');
++			assert.equal(doc.kind, 'doc');
++			assert.equal(doc.certainty, 'inferred');
++			assert.ok(doc.text.startsWith('杭州出差清单：'));
++			assert.deepEqual(doc.sourceTurns, []);
++
++			/* 不给 now 时只填静态字段，不派生 dueToday/overdue。 */
++			const noNow = await reader.loadCards(scope, [{ layer: 'fact', id: '3' }]);
++			assert.deepEqual(noNow[0].flags, { unresolved: true });
++
++			/* 非法/不存在的 ref 跳过，重复 ref 只出一张，越权 ref 不泄露。 */
++			const mixed = await reader.loadCards(scope, [
++				{ layer: 'fact', id: '2' },
++				{ layer: 'fact', id: '2' },
++				{ layer: 'fact', id: 'abc' },
++				{ layer: 'fact', id: '-1' },
++				{ layer: 'vector', id: '1' },
++				{ layer: 'fact', id: '9999' },
++				{ layer: 'preference', id: '4' }
++			]);
++			assert.deepEqual(mixed.map((card) => `${card.ref.layer}:${card.ref.id}`), ['fact:2']);
++		});
++	});
++});
++
++test('EvidenceReader：不可信 scope 抛 Unauthorized；recentTurns 只回当前会话可见轮次', async () => {
++	await withFixtureCopy(async ({ path }) => {
++		await withOpenDb(path, async (connection) => {
++			const reader = new SqliteEvidenceReader(connection);
++			const master = scopeOf('master', 's-master');
++			const untrusted = { identityId: 'master', sessionId: 's-master', isMaster: true, source: 'fake' };
++			await assert.rejects(
++				() => reader.loadCards(untrusted, [{ layer: 'fact', id: '2' }]),
++				(error) => error.code === 'unauthorized'
++			);
++
++			const recent = await reader.recentTurns(master, 's-master', 2);
++			assert.deepEqual(
++				recent.map((turn) => [turn.seq, turn.turn, turn.role, turn.text.slice(0, 4)]),
++				[
++					[19, 5, 'user', '下周一要'],
++					[20, 5, 'assistant', '记下了，']
++				]
++			);
++			assert.deepEqual(await reader.recentTurns(master, 's-master', 0), []);
++			await assert.rejects(
++				() => reader.recentTurns(master, 's-master', -1),
++				(error) => error.code === 'invalid-argument'
++			);
++			await assert.rejects(
++				() => reader.recentTurns(master, 's-lin', 2),
++				(error) => error.code === 'unauthorized'
++			);
++			const lin = scopeOf('id-lin', 's-lin');
++			await assert.rejects(
++				() => reader.recentTurns(lin, 's-master', 2),
++				(error) => error.code === 'unauthorized'
++			);
++		});
++	});
++});
++
++test('只读过滤：active=0 的偏好既不被 FTS/实体通道召回，也不被 reader 物化', async () => {
++	await withFixtureCopy(
++		async ({ path }) => {
++			await withOpenDb(path, async (connection) => {
++				const store = new SqliteRecallStore(connection);
++				const reader = new SqliteEvidenceReader(connection);
++				const scope = scopeOf('master', 's-master');
++				const cards = await reader.loadCards(scope, [{ layer: 'preference', id: '2' }]);
++				assert.deepEqual(cards, []);
++
++				const lexical = new LexicalChannel(store);
++				const direct = await lexical.recall(requestFor(scope, 's-master', '备注不要香菜'));
++				assert.equal(keysOf(direct).includes('preference:2'), false);
++
++				const entity = new EntityAggregateChannel(store);
++				const plan = planQuery('我一共对香菜过敏几次', NOW);
++				const entityHits = await entity.recall({ ...requestFor(scope, 's-master', plan.query), plan });
++				assert.equal(keysOf(entityHits).includes('preference:2'), false);
++			});
++		},
++		(db) => {
++			db.prepare('UPDATE preferences SET active = 0 WHERE id = 2').run();
++		}
++	);
++});
++
++test('配置与装配：memoryContext 默认 2000 / 硬顶 2100；无库时 fail-closed；只读库接入编译服务', async () => {
++	const defaults = defaultLoomConfig();
++	assert.equal(MAX_MEMORY_PROMPT_TOKENS, 2100);
++	assert.deepEqual(defaults.memoryContext, {
++		maxPromptTokens: 2000,
++		includeRecent: true,
++		recentLimit: 6,
++		limitPerChannel: 40,
++		timeZone: 'Asia/Shanghai'
++	});
++	assert.throws(
++		() => LoomConfig({ memoryContext: { maxPromptTokens: 2101 } }),
++		(error) => error.message.includes('2100')
++	);
++	assert.throws(
++		() => createMemoryContextService(
++			{ channels: [], reader: { loadCards: async () => [], recentTurns: async () => [] }, counter: new HeuristicTokenCounter() },
++			{ maxPromptTokens: 2101, includeRecent: true, recentLimit: 6, limitPerChannel: 40, timeZone: 'Asia/Shanghai' }
++		),
++		(error) => error.code === 'invalid-argument'
++	);
++
++	const offline = createLoomNext(defaultLoomConfig(), { logger: silentLogger });
++	try {
++		assert.equal(offline.services.memoryContext.maxPromptTokens, 2000);
++		await assert.rejects(
++			() => offline.services.memoryContext.compile({
++				scope: scopeOf('master', 's-master'),
++				sessionId: 's-master',
++				query: '我对什么过敏',
++				now: NOW
++			}),
++			(error) => error.code === 'unavailable'
++		);
++	} finally {
++		await offline.dispose();
++	}
++
++	await withFixtureCopy(async ({ path }) => {
++		const config = LoomConfig({
++			storage: { mode: 'sqlite-readonly', path },
++			memoryContext: { maxPromptTokens: 600, recentLimit: 4 }
++		});
++		const loom = createLoomNext(config, { logger: silentLogger });
++		try {
++			assert.equal(loom.services.memoryContext.maxPromptTokens, 600);
++			const scope = scopeOf('master', 's-master');
++			const request = { scope, sessionId: 's-master', query: '我对什么过敏', now: NOW };
++			const result = await loom.services.memoryContext.compile(request);
++			assert.equal(result.degraded.length, 0);
++			assert.ok(result.tokens > 0 && result.tokens <= 600, `tokens=${result.tokens} 必须在预算内`);
++			assert.ok(result.text.includes('用户对香菜过敏'));
++			assert.ok(result.selected.some((item) => item.card.ref.layer === 'fact' && item.card.ref.id === '2'));
++			assert.ok(result.coveredNeedKeys.includes('kw:过敏'));
++			assert.ok(result.usedTurns.includes(2), 'fact:2 的 sourceTurns 进入 usedTurns');
++			assert.ok(result.usedTurns.includes(5), '实际渲染的最近轮次进入 usedTurns');
++			assert.equal(result.text.includes('fact:2'), false, '提示词不暴露内部 ref');
++			assert.equal(result.text.includes('不吃辣'), false, 'outdated 事实不得进入提示词');
++
++			const again = await loom.services.memoryContext.compile(request);
++			assert.equal(again.text, result.text, '同一请求输出逐字节确定');
++			assert.deepEqual(again.usedTurns, result.usedTurns);
++			assert.deepEqual(again.trace, result.trace);
++
++			/* 越权会话：通道抛 Unauthorized 必须 fail closed，不当成降级。 */
++			const lin = scopeOf('id-lin', 's-lin');
++			await assert.rejects(
++				() => loom.services.memoryContext.compile({ scope: lin, sessionId: 's-master', query: '过敏', now: NOW }),
++				(error) => error.code === 'unauthorized'
++			);
++		} finally {
++			await loom.dispose();
++		}
++	});
++});
