@@ -168,7 +168,7 @@ interface EvidenceCard {
 | SQLite 证据读取（facts/events/preferences/l0/doc + sourceTurns） | `src/infrastructure/storage/{scope-guard,recall-store,evidence-reader}.ts` | P2-B 已实现（2026-12-18） |
 | 词法通道（FTS5 BM25）、到期通道、实体/聚合通道 | `src/infrastructure/retrieval/{fts-query,lexical-channel,structured-due-channel,entity-aggregate-channel,recall-index}.ts` | P2-B 已实现（2026-12-18）；最近对话由 `EvidenceReader.recentTurns` 进编译用例（不单独做通道） |
 | 配置项（`memoryContext.maxPromptTokens` 等） | `src/composition/config.ts` + `container.ts` 装配 | P2-B 已接线（默认 2000，schema 与 `createMemoryContextService` 双重硬顶 2100；无库时 `UnavailableMemoryContext` fail-closed） |
-| 宿主工具/协议 | `src/surface/tools|protocol/` | P6；工具复用同一编译服务（可选补充） |
+| 宿主工具/协议 | `src/surface/tools|protocol/` | P4 已落 `surface/protocol/*`（产品面旧版八区渲染/协议，逐字对拍 T2/T5）；`surface/tools/` 17 工具仍 P6（复用同一编译服务，可选补充） |
 | 基准适配器（`ingest` 用旧引擎或新写入；`retrieve` 用新编译器） | 仓外 `bench/`（不入生产源码） | P2-C |
 
 分层约束：`domain` 纯 TS；`application/context` 只依赖 domain + ports；渲染用 `Intl.DateTimeFormat`（标准全局，不 import node）；token 计数实现放 infrastructure；SQL 仍只在 `infrastructure/storage/`。
@@ -192,7 +192,7 @@ interface EvidenceCard {
 - **P2-D（2026-12-18 已交付模拟端到端，非官方口径）**：仓外 `bench-p2d/`：确定性摘录读者（`sim_common.respond`）或子代理真模型答题 + 子代理按官方 `judge.md`/`natural_judge.md` 判分 + 24 题盲复核（一致 22/24，分歧 2 题采用复核）+ 官方 `summarize` 记账。模拟 dev 抽样 240 题 pass 30/240（M01 A 14.47/S 18.90；M02 A 8.51/S 14.51）；自然 95 探针 A 6.96/S 12.96；composite S 14.83/A 9.22；读者标定 24 题：摘录 10/24 vs 真模型 12/24（约 8pp 量级低估）。**读数不可对外比较、不能触发 `R-08`**；`nat/verify/confirm` 未跑故自然榜克制/编造指标不作数。下一步 P3。
 - **P3-A（2026-12-19 已交付，读侧到期修正）**：`due` 通道接 `l0_due` 当期原话（普通/节日窗口、本人当前会话、未 purge、120 天内、最多 12 条），已过期事实不再由 `due` 通道主动推送；`selectEvidence` 加 `dueToday` 保底（不看关键词，最多 `MAX_DUE_TODAY=6`，装不下记 `due-today-budget`）；`EvidenceReader` 走窗口含 now 的 `l0_due` 原话升格为到期卡（独立簇 `l0due:<id>`），缺 `duePrecision` 按 `due_from..expires_at` 宽度兜底（day/month/year，超宽不猜）。离线 dev（非官方）：主榜 `due_day` hit_any 2.3%→79.1%、overall any 42.8→50.2、all 19.7→23.1；自然 tier A X reached 16.7%→50.0%、X4 7.7%→76.9%；token 最大 2000（>2100 0）。
 - **P3-B（2026-12-19 已交付，写入链路重写）**：v13 新写 schema（`facts.due_precision` 独立列、`l0.dedupe_key TEXT UNIQUE`、`role` 含 `tool`、`ttl` 含 `festival`；新写路径拒绝 v1–v12 旧库不改盘）；`domain/temporal.ts` 与 `domain/extraction.ts` 由旧规则移植（纯函数；时间对拍 18,886 组零差异）；`MemoryWriter` + `ingestTurn` + `SqliteMemoryWriter` 单事务写入（L0 幂等、`l0_due` 双窗口、每轮事件、facts 合并/新增、instruction→preferences、`duePrecision` 列与 evidence 同写同更新）；`storage.mode='sqlite-rw'` 读写双连接；阶段 B 桥 `bench-p2c/valve_bridge_stageb.mjs`。离线 dev（非官方）：主榜 any 50.2→51.9%、all 23.1→25.3%（implicit any 40.0→43.1、all 13.9→18.0）；自然 tier A X reached 50.0% 持平、X4 76.9% 持平、Z 7.1→14.3%、`terms_absent` 诊断 40→41（非判分）；token 最大 2000（>2100 0）。
-- **P4（下一批）**：宿主提示块/工具文本渲染继续复用编译器（不再与 P2 混）。P5/P6/P8 原顺序不变；`R-01` 由 `R-08` 给出重开条件（先出无向量读数）。
+- **P4（2026-12-19 已交付，渲染与预算接产品面）**：`memory-loom-next` 注册全局 protocol(930)/index-protocol(935) 与会话 persona(10)/hooks(895,required)/memory(900,required) 提示块，全部 `interpolate:false` + guard 降级 + `renameToolNames`；八区记忆块/旧 `recall()`/旧 store 读侧与 `SqliteHookIndex` 移植，`sqlite-compat-rw` 只开已有库兼容写；快照 T2/T5 **11/11 逐字节 PASS**（含 effects）、旧库 56/56、单测 162/162、架构 82 文件/0 违规。**两把尺子并存**：产品面渲染沿用旧 `estimateTokens`（默认 2000/3000 口径，逐字对齐快照），新阀门 `HeuristicTokenCounter` 与 R-09 2100 硬顶不动；工具仍不注册（P6），v13 新写 persona/arc 表未建（P5）。P5/P6/P8 原顺序不变；`R-01` 由 `R-08` 给出重开条件（先出无向量读数）。
 
 ## 8. 风险与未决（诚实登记）
 
