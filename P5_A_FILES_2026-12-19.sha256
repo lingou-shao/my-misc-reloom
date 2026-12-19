@@ -1,0 +1,17 @@
+5f5916bebfe69dcf32c64d7647063261c5afc805a8736657b2562963c876bb75 *P5_A_ADMIN_REPORT_2026-12-19.md
+2da945cab0eef27ceba53d0bd3c4e611964ad2b7e5a0b7a193f98ce93c08b625 *REFACTOR_MASTER_PLAN_2026-12-17.md
+ec878cdbbaaf404e8de5eb30fb790684cf9afc1c4aa88eae6e2bd45c17d540a1 *DECISION_REGISTER_2026-12-17.md
+8af72022b5cfc043281687163ed9776343152aac773bbcc16f4777ce405143e5 *VALVE_DESIGN_2026-12-18.md
+f7218a1c9433ef490abab7ec06e6f0f84caf7230705a828d9a1b1513a40368a1 *_pkg-build/p0a1/next-src-6d11c44/ARCHITECTURE.md
+35f87e4220b493f63f8977a79b6c1d12ffb5bc2add80d72c38792a2cf25a68c9 *_pkg-build/p0a1/next-src-6d11c44/src/domain/persona.ts
+08ddcb58645a85fea542d1e4a5aa53b64614f5433419f6d9c2c0a6bf6589ff6e *_pkg-build/p0a1/next-src-6d11c44/src/application/ports/memory-admin.ts
+22026af49454f064f458e4e85a47d8d0bbdd46a0e895c5e237dc78fb306906cf *_pkg-build/p0a1/next-src-6d11c44/src/application/use-cases/memory-admin.ts
+b0a246a9062e462ccdee7fe446a6003ac1c81b136d0711d5fb7c38bb017f93f1 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/storage/sqlite-memory-admin.ts
+1f660888294627cff0813ac44116a3d2543f4050cc59322c90a0c5d5ad7f057e *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/storage/write-schema.ts
+2ffcc723afcaa05135d4e5189cd036d378e8721ab02b2abeb1ac6d5bf1069b95 *_pkg-build/p0a1/next-src-6d11c44/src/surface/tools/admin-p5.ts
+85ec6a34befacfe8a4f09883a0229a6a38f04d5c7abff409570097b0cc9c68a9 *_pkg-build/p0a1/next-src-6d11c44/src/composition/config.ts
+048516a9f0dd1e93b7dbb632f8f9eafc28fc0845220f7128d06a96b11849d735 *_pkg-build/p0a1/next-src-6d11c44/src/composition/container.ts
+83e87c77a0c37d145c82d8018812f35f9dd1bf52d8a5e98c8417fda5349e2d47 *_pkg-build/p0a1/next-src-6d11c44/src/index.ts
+058d2ec0f2b8fa5809d5eca2bd43ed95e95a8be85e459af9d231b0f10ff1acf9 *_pkg-build/p0a1/next-src-6d11c44/tools/snapshot-adapter-p5.mjs
+c7bd548e4bd3a2c13efeb6ec2dbef873764ae92c164f52e438bd9b4d2a228847 *_pkg-build/p0a1/next-src-6d11c44/test/p5-store.test.mjs
+515ae5d2955e06b4cca9b5cbcd2997e026e1eb59a63dd1c553db3ffc010d5e20 *_pkg-build/p0a1/next-src-6d11c44/test/p5-usecase.test.mjs

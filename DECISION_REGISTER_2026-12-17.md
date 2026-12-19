@@ -94,7 +94,7 @@
 |---|---|---|---|---|---|
 | `E-08` | REV2.2 §10 #7 | `privacy.crossIdentityRaw` 无消费者 | 记录；配置迁移时清理或保留别名 | 记录 | 配置迁移 |
 | `E-09` | REV2.2 §10 #8 | `l0.event_id` 只标 unit 首行 | 记录，不修；不得把它当行集合用 | 记录 | P3、P5 设计 |
-| `E-10` | REV2.2 §10 #9 | `UPDATE OR IGNORE persona_overlays` 静默丢 overlay | 记录；`P5` 必须覆盖并修正，不得原样继承 | 记录 | P5 |
+| `E-10` | REV2.2 §10 #9 | `UPDATE OR IGNORE persona_overlays` 静默丢 overlay | 记录；`P5` 必须覆盖并修正，不得原样继承 | 记录 | P5；**2026-12-19 P5-A 已修**：`moveIdentityLayers` 对目标已存在的 `persona_overlays` 行显式 DELETE 源行并计 `overlaysDropped`（不静默忽略、不覆盖），非冲突行迁移计 `overlaysMoved`；单测 `p5-store` 覆盖 |
 | `E-11` | REV2.2 §10 #10 | `archiveVerify` 的 `redacted` 因错误链接虚高 | 记录；纯统计误差，新实现按正确口径计 | 记录 | P5 |
 | `E-12` | REV2.2 §10 #11 | `index-layer.ts:428` 缺冗余身份过滤 | 记录；并入 `S-02`（S10）处理 | 记录 | P1、P5 |
 | `E-13` | REV2.2 §10 #6 | ⑤-c 时间敏感测试挂账 | 记录；不阻塞 | 记录 | — |
@@ -127,3 +127,4 @@
 | 2026-12-19 | `P3-A` | 到期通道接 `l0_due` / 过期不推 / dueToday 保底 / duePrecision 读侧兜底；离线 dev 读数改善（due_day 79.1%、X reached 50.0%）；官方 A/S 仍待密钥，`R-08` 维持有条件重开；P3-B 写入/整理重写未做 | 负责人 2026-12-19「好的，继续做」+ `P3_A_DUE_CHANNEL_REPORT_2026-12-19.md` |
 | 2026-12-19 | `P3-B` | v13 新写 schema + `MemoryWriter`/`ingestTurn`/`SqliteMemoryWriter` + 时间与抽取规则移植 + `duePrecision` 同写同更新 + `sqlite-rw` 双连接；离线 dev 主榜 any 50.2→51.9/all 23.1→25.3、自然 tier A X 50.0% 持平/Z 14.3%；`R-08` 维持有条件重开（官方 A/S 仍缺密钥）；P4/P5/P6/P8 未做，基本功能重构未完成 | 负责人 2026-12-19「好，继续下一步」+ `P3_B_WRITE_PIPELINE_REPORT_2026-12-19.md` |
 | 2026-12-19 | `P4` | 八区预算渲染与 5 提示块接产品面（`sqlite-compat-rw` 兼容写；插件注册 2 全局 + 每会话 3 块 + `renameToolNames` + guard 降级；仍不注册工具）；T2/T5 快照 11/11 逐字节一致、单测 162/162、架构 0 违规；产品面沿用旧 `estimateTokens`（默认 2000/3000 口径），R-09 阀门 2100 另案并存；`R-08` 维持有条件重开；P5/P6/P8 未做 | 负责人 2026-12-19「继续继续」+ `P4_RENDER_BUDGET_REPORT_2026-12-19.md` |
+| 2026-12-19 | `P5-A` | 人设/身份/认领/合并/删除核心落新库（`domain/persona.ts` + `MemoryAdminStore`/`MemoryAdmin` + `SqliteMemoryAdminStore` + `surface/tools/admin-p5.ts` 文本面）；v13 补齐 v12 其余同名表；`E-10` 冲突 overlay 显式丢弃已修并计 `overlaysDropped`；`SqliteMemoryAdminStore` 拒绝只读连接；容器仅在可写模式（`sqlite-rw`/`sqlite-compat-rw`）装配 `memoryAdmin` 并 `seed()`；`memory_identity export` 未开放；`S-01` 墓碑仍未签、本批不引入；`R-08` 维持有条件重开（官方 A/S 仍缺 `BENCH22_DEEPSEEK_KEY_FILE`）；P5-B ARC/归档/钩子维护与 P6/P8 未做 | 负责人 2026-12-19「继续」+ `P5_A_ADMIN_REPORT_2026-12-19.md` |
