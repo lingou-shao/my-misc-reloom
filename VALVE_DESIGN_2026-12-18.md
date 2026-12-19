@@ -191,14 +191,14 @@ interface EvidenceCard {
 - **P2-C（2026-12-18 已交付适配器与离线读数）**：仓外 `bench-p2c/`（`loom-valve`：旧引擎写入 + 新阀门只读编译；`turn` 连续断言；`used_turns` 只取编译结果；快照复用 `work-live.db`）；自检 12/12；官方 dev 泄漏哨兵 0/24；无密钥离线 dev 检索面读数（主榜 797 题 token 中位 1752/P95 1996、evidence any 42.8%/all 19.7%；自然 tier A 76 题 X reached 16.7%、X4 7.7%）；**官方 A/S 被缺 `BENCH22_DEEPSEEK_KEY_FILE` 阻塞**。读数定位：`due_day` 2.3% 根因是旧引擎到期窗口在 `l0_due`（`facts` 日期列为空），P3 需接 `l0_due`/修 `duePrecision`；implicit/X 语义缺口成立但 `R-08` 按原文等官方 A/S 再决定。
 - **P2-D（2026-12-18 已交付模拟端到端，非官方口径）**：仓外 `bench-p2d/`：确定性摘录读者（`sim_common.respond`）或子代理真模型答题 + 子代理按官方 `judge.md`/`natural_judge.md` 判分 + 24 题盲复核（一致 22/24，分歧 2 题采用复核）+ 官方 `summarize` 记账。模拟 dev 抽样 240 题 pass 30/240（M01 A 14.47/S 18.90；M02 A 8.51/S 14.51）；自然 95 探针 A 6.96/S 12.96；composite S 14.83/A 9.22；读者标定 24 题：摘录 10/24 vs 真模型 12/24（约 8pp 量级低估）。**读数不可对外比较、不能触发 `R-08`**；`nat/verify/confirm` 未跑故自然榜克制/编造指标不作数。下一步 P3。
 - **P3-A（2026-12-19 已交付，读侧到期修正）**：`due` 通道接 `l0_due` 当期原话（普通/节日窗口、本人当前会话、未 purge、120 天内、最多 12 条），已过期事实不再由 `due` 通道主动推送；`selectEvidence` 加 `dueToday` 保底（不看关键词，最多 `MAX_DUE_TODAY=6`，装不下记 `due-today-budget`）；`EvidenceReader` 走窗口含 now 的 `l0_due` 原话升格为到期卡（独立簇 `l0due:<id>`），缺 `duePrecision` 按 `due_from..expires_at` 宽度兜底（day/month/year，超宽不猜）。离线 dev（非官方）：主榜 `due_day` hit_any 2.3%→79.1%、overall any 42.8→50.2、all 19.7→23.1；自然 tier A X reached 16.7%→50.0%、X4 7.7%→76.9%；token 最大 2000（>2100 0）。
-- **P3-B（待做）**：写入/整理/抽取重写与 `duePrecision` 写侧回填（阶段 B）；**P4**：宿主提示块/工具文本渲染继续复用编译器（不再与 P2 混）。
-- P5/P6/P8 原顺序不变；`R-01` 由 `R-08` 给出重开条件（先出无向量读数）。
+- **P3-B（2026-12-19 已交付，写入链路重写）**：v13 新写 schema（`facts.due_precision` 独立列、`l0.dedupe_key TEXT UNIQUE`、`role` 含 `tool`、`ttl` 含 `festival`；新写路径拒绝 v1–v12 旧库不改盘）；`domain/temporal.ts` 与 `domain/extraction.ts` 由旧规则移植（纯函数；时间对拍 18,886 组零差异）；`MemoryWriter` + `ingestTurn` + `SqliteMemoryWriter` 单事务写入（L0 幂等、`l0_due` 双窗口、每轮事件、facts 合并/新增、instruction→preferences、`duePrecision` 列与 evidence 同写同更新）；`storage.mode='sqlite-rw'` 读写双连接；阶段 B 桥 `bench-p2c/valve_bridge_stageb.mjs`。离线 dev（非官方）：主榜 any 50.2→51.9%、all 23.1→25.3%（implicit any 40.0→43.1、all 13.9→18.0）；自然 tier A X reached 50.0% 持平、X4 76.9% 持平、Z 7.1→14.3%、`terms_absent` 诊断 40→41（非判分）；token 最大 2000（>2100 0）。
+- **P4（下一批）**：宿主提示块/工具文本渲染继续复用编译器（不再与 P2 混）。P5/P6/P8 原顺序不变；`R-01` 由 `R-08` 给出重开条件（先出无向量读数）。
 
 ## 8. 风险与未决（诚实登记）
 
 - **语义鸿沟**：纯词法+结构化未必能打过 qwen-base 的 embedding+rerank，尤其 implicit/改写；所以必须有 P2-C 读数门，若不够就按 `R-08` 接入语义通道（网关计费计入 C；成本与收益需实测）。
 - **token 估算**：DeepSeek flash 的真实 tokenizer 未在本地；v0 用保守上界，预算按最坏情况守 2100；后续用网关 `usage.prompt_tokens` 校准（离线统计，不靠印象）。
-- **旧版抽取质量**：阶段 A 依赖旧库的 facts/events；旧抽取本身的错/漏会限制上限；P3 重写写入时再解决。
+- **旧版抽取质量**：阶段 A / 默认产品路径仍依赖旧库的 facts/events（旧抽取的错/漏限制上限）；P3-B 已在新写路径（`sqlite-rw` + 规则抽取 `domain/extraction.ts`）替换，但默认宿主路径未接（P4/P8），阶段 A 读数仍受影响。
 - **自然榜过拟合**：规则化的「该提」判断容易调参过拟合；只允许按 dev 读数、按类别、保留机制解释，不针对单题。
 - **隐私/越权**：压缩证据卡不得跨身份读取；trace 只记 id/原因不记敏感原文（产品日志脱敏继续生效）；基准适配器只读。
 - **基准费用**：正式跑受 ¥50 上限约束；本地开发用 dev 子集/抽样，先算价目；系统调用预算要设上限（尤其若启用 rerank）。
