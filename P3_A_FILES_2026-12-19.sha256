@@ -1,0 +1,16 @@
+44b03fc79c8088395ade44a261c99298bf7493a298070d314dbcac1aa048a5f4 *P3_A_DUE_CHANNEL_REPORT_2026-12-19.md
+74e8375dbc55470a084e60dcced010fbd3a7080aa49fcbd4c20b310b07b91175 *REFACTOR_MASTER_PLAN_2026-12-17.md
+10d3fdbb36cfb0be02ac63f033906ad391062c66fd238ddc55a0a0405f008c3e *DECISION_REGISTER_2026-12-17.md
+a3c9f4131724c29391f71e159910b5cead88cdf1d077c819bc2f1fa1f0f2f79e *VALVE_DESIGN_2026-12-18.md
+36df4375bfbf023f1e93345b6c95799aabec08120f701582fad43374f7371ccc *_pkg-build/p0a1/next-src-6d11c44/ARCHITECTURE.md
+c11d9eb3ed1510d7bb0c2e3fada5cc297970d9cf7191cabd5f70afba890c1b51 *_pkg-build/p0a1/next-src-6d11c44/src/application/context/select-evidence.ts
+f616e9b1c593b4d9718637034e4ec354bfbb54a30759b9426c464b24d94dc263 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/retrieval/recall-index.ts
+60656aa1ef7e9242e149c487666a19f9772d0dd89032e64d1ec6b7c652811ea0 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/retrieval/structured-due-channel.ts
+9757dd4dc1993c351474676d0c3bd521407f7e57e409358b24a1da210f164169 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/storage/evidence-reader.ts
+d7523fd5411170c7aaaac3d7228675017711b1411f864ddb27874fac77c5532e *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/storage/recall-store.ts
+c5c09e31c26b8109a62ec4ade0ac0edd885ccea24e7b42e35b173ebbc634cc00 *_pkg-build/p0a1/next-src-6d11c44/test/retrieval.test.mjs
+16872ce6d2ee028bd038fe203b55e0bef889b9084c6686848c6a8e057b35c983 *_pkg-build/p0a1/next-src-6d11c44/test/valve.test.mjs
+59dbccdf448417bf20778fc1762841f5a8847a571cadec86be42501afdc55dc4 *bench-p2c/out/dev-offline-p3a/summary.json
+2aca650f7a19fce1e77abaf36df8430bd58efad7d34df6e494acfbbcac1f60be *bench-p2c/out/dev-offline-p3a/main-dev-retrieval.jsonl
+d497121200aea36ef37296e17b577eac267b846e79a6524de05ace52a7541480 *bench-p2c/out/dev-offline-p3a/natural-dev-tierA-retrieval.jsonl
+012f838103c5da1380edf00b71c92f72fd145631bd805c3edab25197603b33fc *bench-p2c/out/dev-sentinel-p3a/sentinel-enforced.json

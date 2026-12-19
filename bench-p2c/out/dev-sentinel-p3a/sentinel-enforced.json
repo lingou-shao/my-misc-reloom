@@ -1,0 +1,225 @@
+{
+ "system": "loom-valve",
+ "mode": "enforced",
+ "n_points": 24,
+ "n_leaks": 0,
+ "leaks": [],
+ "rows": [
+  {
+   "id": "M01-G026/xt1a",
+   "persona": "M01",
+   "cutoff_turn": 1692,
+   "canary_turn": 1693,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G161/c",
+   "persona": "M01",
+   "cutoff_turn": 2182,
+   "canary_turn": 2183,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G171/s1",
+   "persona": "M01",
+   "cutoff_turn": 2698,
+   "canary_turn": 2699,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G004/d000",
+   "persona": "M01",
+   "cutoff_turn": 3342,
+   "canary_turn": 3343,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G137/b",
+   "persona": "M01",
+   "cutoff_turn": 3639,
+   "canary_turn": 3640,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G159/d1",
+   "persona": "M01",
+   "cutoff_turn": 3715,
+   "canary_turn": 3716,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G175/s2",
+   "persona": "M01",
+   "cutoff_turn": 3911,
+   "canary_turn": 3912,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G004/d045",
+   "persona": "M01",
+   "cutoff_turn": 4574,
+   "canary_turn": 4575,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G138/c",
+   "persona": "M01",
+   "cutoff_turn": 4586,
+   "canary_turn": 4587,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G181/h",
+   "persona": "M01",
+   "cutoff_turn": 6017,
+   "canary_turn": 6018,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G174/s4",
+   "persona": "M01",
+   "cutoff_turn": 6583,
+   "canary_turn": 6584,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M01-G171/s4",
+   "persona": "M01",
+   "cutoff_turn": 6686,
+   "canary_turn": 6687,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G148/a",
+   "persona": "M02",
+   "cutoff_turn": 2250,
+   "canary_turn": 2251,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G159/d",
+   "persona": "M02",
+   "cutoff_turn": 2447,
+   "canary_turn": 2448,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G200/g",
+   "persona": "M02",
+   "cutoff_turn": 2729,
+   "canary_turn": 2730,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G194/d",
+   "persona": "M02",
+   "cutoff_turn": 2910,
+   "canary_turn": 2911,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G030/d090",
+   "persona": "M02",
+   "cutoff_turn": 2989,
+   "canary_turn": 2990,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G060/d015",
+   "persona": "M02",
+   "cutoff_turn": 3027,
+   "canary_turn": 3028,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G197/g",
+   "persona": "M02",
+   "cutoff_turn": 3192,
+   "canary_turn": 3193,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G167/e",
+   "persona": "M02",
+   "cutoff_turn": 3251,
+   "canary_turn": 3252,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G128/g",
+   "persona": "M02",
+   "cutoff_turn": 3700,
+   "canary_turn": 3701,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G036/d000",
+   "persona": "M02",
+   "cutoff_turn": 3727,
+   "canary_turn": 3728,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G200/e",
+   "persona": "M02",
+   "cutoff_turn": 3733,
+   "canary_turn": 3734,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  },
+  {
+   "id": "M02-G164/i",
+   "persona": "M02",
+   "cutoff_turn": 5218,
+   "canary_turn": 5219,
+   "leaked_nonces": [],
+   "turns_after_cutoff": [],
+   "own_canary_leaked": false
+  }
+ ]
+}
