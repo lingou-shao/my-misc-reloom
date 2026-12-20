@@ -1,0 +1,17 @@
+10472824115648b509c805f710e502044a5a37e24638762654ab5386bb09d3e0 *P6_CONSOLIDATE_REPORT_2026-12-20.md
+bfbbb75764e4b2d3fdc1231fdfb563951c725e02a31acf63f8df986ef4059a60 *REFACTOR_MASTER_PLAN_2026-12-17.md
+e3f205196c8db7167946f7bd0e7470e8273b8665df64883e320a1b7993fb9375 *DECISION_REGISTER_2026-12-17.md
+d9e869a35bbe42a9cfe7ed55f634b1258b2e1f78e24de6f264a7fac25d67dfc5 *.workbuddy/memory/2026-12-20.md
+b3a4c3ec04c26c10686c7bc98be3edb06ab704059a382eb6992b0c1827fb44a0 *_pkg-build/p0a1/next-src-6d11c44/ARCHITECTURE.md
+22bf34c50c799dd1e656757f5ae04c4447972c75ff2323438929b5affd7c2d7e *_pkg-build/p0a1/next-src-6d11c44/src/domain/consolidate.ts
+12e13d28d4a0065efc8013d4a5d5d51511f1baf4cc83aa7dad9141846efd07e5 *_pkg-build/p0a1/next-src-6d11c44/src/domain/segment.ts
+c892bbcd48feaa6ce033927f1560b8be5a54909a1d676ad0af1a9066e2e943d5 *_pkg-build/p0a1/next-src-6d11c44/src/application/ports/consolidation.ts
+e6efab2f8e272b71a66d5c74fdab694d45dc871717ca82a7cc3a513e32795109 *_pkg-build/p0a1/next-src-6d11c44/src/application/use-cases/consolidation.ts
+628fdfa152e71b21cd061f1f9bf10da8cc0a4c5c79bda8354c6d23da8842f257 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/storage/sqlite-consolidation-store.ts
+329e506c1b164b8453969488d8cc6fedfa86ca21a883f2c06edd87ae45abe129 *_pkg-build/p0a1/next-src-6d11c44/src/composition/config.ts
+4939c9da8d54e534bf3f996c7e9fee62e4a305b981788cda35eeb1d2c382abf9 *_pkg-build/p0a1/next-src-6d11c44/src/composition/container.ts
+b8b9c35cf3105daf4b90d49339e12348fd86afbd2b42b8610c9ca9e4ad50dd4a *_pkg-build/p0a1/next-src-6d11c44/src/application/ports/memory-capture.ts
+a348a35789507f47cf0ad56a8ba61ccd51177938ad7d9eb41279b0eac68b4d58 *_pkg-build/p0a1/next-src-6d11c44/src/application/use-cases/memory-capture.ts
+77657ead5dd8abed8d31879c6d82d882fe8d044681e1c20204da5e575c0e51be *_pkg-build/p0a1/next-src-6d11c44/src/host/dsh/plugin.ts
+497eeaac99816bd0f4ec94f9977e71b22f8d40b8cef658b438f43b38d0a5639a *_pkg-build/p0a1/next-src-6d11c44/src/index.ts
+bd31f500deb22209c141806886a9da2c67246d5005d6508953fb0dd33a85fb39 *_pkg-build/p0a1/next-src-6d11c44/test/p6-consolidate.test.mjs
