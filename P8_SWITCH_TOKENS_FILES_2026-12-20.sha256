@@ -1,0 +1,16 @@
+54c5ee671f7ff96a4222a73c4528a54954611407f9c3c4ab23cce8915ba05630 *P8_SWITCH_TOKENS_REPORT_2026-12-20.md
+3394233a37dc9546326f6debf87e751366392aaa964085db1567e715593248b2 *REFACTOR_MASTER_PLAN_2026-12-17.md
+ed10d482d6e69a0bfaf33f5c5de3cab159fa0d977ee25ff1d76fb7f68e3b35d2 *DECISION_REGISTER_2026-12-17.md
+83d2dd48688136232b358afed3f8cb8096ba34578d6a6ca677875e3af7129d09 *.workbuddy/memory/2026-12-20.md
+5a44d3bc3b6a010be84109fafeb7e16157c61c09b1b320af068fa1bd38498f1e *_pkg-build/p0a1/next-src-6d11c44/ARCHITECTURE.md
+f74592f212659ad37359c1c1a1332e73e6e41ddf0de9d270501576e3349b15e1 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/storage/v13-migrator.ts
+0ea6e8b94030b6f4e7957f592c4963017c70f02fa2d18140c94a471df69b9c15 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/storage/write-schema.ts
+b108c6ed4c44ea1a0ed6e6f1a64cd9bc32d17e7ede09a2142ce426c32fc5646c *_pkg-build/p0a1/next-src-6d11c44/src/composition/config.ts
+a0651edc2b31f2ff0d2c3a77d8ec7ae36ed335ca116d5a93d35ec1a69565f83d *_pkg-build/p0a1/next-src-6d11c44/src/composition/container.ts
+a6008498238644622e74c5a0805683a36e8c80bf912d481887a3a8cbbf512205 *_pkg-build/p0a1/next-src-6d11c44/src/composition/prompt-surface.ts
+f93ee652db0a45776718e94a052954f3d12d63d85146ad07d73e129c63486c1c *_pkg-build/p0a1/next-src-6d11c44/src/domain/prompt/tokens.ts
+746e7317ad2f1c04dd86f163f0410fd21f710a601249515865f89e8fdca15c61 *_pkg-build/p0a1/next-src-6d11c44/src/surface/protocol/memory-block.ts
+dc9af892f679c037a0aa280e8490a62633f24ddedb94a63c5ecf6741d08127b1 *_pkg-build/p0a1/next-src-6d11c44/src/index.ts
+43f86adbe6a1e73198daad5134440d7e7d6852fa4a6e74c4bab1ca56c914ca47 *_pkg-build/p0a1/next-src-6d11c44/tools/migrate-v13.mjs
+462cbecd787c1886932b5ee38ff0d9ebea440f862617189b2a0ef50636feb414 *_pkg-build/p0a1/next-src-6d11c44/test/p8-switch.test.mjs
+2bc5719f5fd71c86d4532c68873a6239fb8e97ec474bb21e4e77bce59c17a116 *_pkg-build/p0a1/next-src-6d11c44/test/p8-unify-tokens.test.mjs
