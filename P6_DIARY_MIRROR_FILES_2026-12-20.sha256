@@ -1,0 +1,15 @@
+fb76478638f03a93718f7abaf9a2caaf854806b7ea1dd70905757dd539e80625 *P6_DIARY_MIRROR_REPORT_2026-12-20.md
+faac7af3badcae477824ad9694161a150271392834759fba997bc2cd755a480d *REFACTOR_MASTER_PLAN_2026-12-17.md
+bfde8b3eafd48765698d0b35bf6bb26bd84a7ce4816aa278fd27091bf51faf06 *DECISION_REGISTER_2026-12-17.md
+2218d3673d2379883de3dd13ff99ef0e7a01b3276a772311f07aa68879b4bdd5 *.workbuddy/memory/2026-12-20.md
+a28fd852116c02c2b54848f226c5fee7b1826c1e06802954d2785e55164c00c3 *_pkg-build/p0a1/next-src-6d11c44/ARCHITECTURE.md
+487350e6d630406271e87d626d4cdeaa28bec6cb42c237f37f137dce7c459fd1 *_pkg-build/p0a1/next-src-6d11c44/src/domain/diary-mirror.ts
+f1232026d19aea1d56b95a7098323eab0b3fac67d9813bd8d6497279abd41d72 *_pkg-build/p0a1/next-src-6d11c44/src/application/ports/diary-mirror.ts
+094c2cd274156e9336df63437cbd42e0d27f15dd3ba54a93ca7c3b41070c6bfc *_pkg-build/p0a1/next-src-6d11c44/src/application/use-cases/diary-mirror.ts
+789482aa082bb91464dee8c40a3528b0e0047a2daa509a24bf5940929bc366c4 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/fs/diary-mirror-files.ts
+469c23f28e6a10beec6c3e9dfac1fe2d2a67d2527aa52c10406f5dc8ec3c7d42 *_pkg-build/p0a1/next-src-6d11c44/src/infrastructure/storage/sqlite-diary-mirror-store.ts
+5d2e9979c742a0dd346f02baea38335476b45b3c01fb3d15506288664d107541 *_pkg-build/p0a1/next-src-6d11c44/src/composition/config.ts
+82cb78f20a3a333daa742143ebe392cb8cecc450c006691ddc4c7ebc89d9fffd *_pkg-build/p0a1/next-src-6d11c44/src/composition/container.ts
+6ea68c8c2aa3f62551285091b3f51e4b78ffe95b259d8a1f3b0204d17efd501f *_pkg-build/p0a1/next-src-6d11c44/src/host/dsh/plugin.ts
+8695a3bfda287467192045c51ee9b55ca4f23354fce01a1a608cde3914ee0590 *_pkg-build/p0a1/next-src-6d11c44/src/index.ts
+552c76840be1b813f0a44bcbf3c3af537490e97b465b7449a953763e12b32484 *_pkg-build/p0a1/next-src-6d11c44/test/p6-diary-mirror.test.mjs
