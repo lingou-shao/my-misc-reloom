@@ -1,0 +1,9 @@
+{
+ "run": "p9-sim-dev",
+ "n_audited": 24,
+ "agree_pass": 24,
+ "agree_pass_pct": 100.0,
+ "same_required_array": 22,
+ "same_required_pct": 91.7,
+ "diffs": []
+}

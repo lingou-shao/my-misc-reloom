@@ -1,0 +1,10 @@
+{
+ "run": "p9-sim-dev",
+ "kind": "natural",
+ "expected": 150,
+ "valid": 150,
+ "missing": 0,
+ "schema_errors": 0,
+ "written": 150,
+ "mean_score": 0.163
+}

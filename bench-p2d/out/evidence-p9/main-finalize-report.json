@@ -1,0 +1,12 @@
+{
+ "run": "p9-sim-dev",
+ "kind": "main",
+ "expected": 240,
+ "valid": 240,
+ "missing": 0,
+ "schema_errors": 0,
+ "written": 240,
+ "pass": 28,
+ "pass_pct": 11.7,
+ "mean_points": 0.217
+}

@@ -1,5 +1,5 @@
 {
- "run": "p2d-sim-dev",
+ "run": "p9-sim-dev",
  "system": "loom-valve",
  "mode": "simulated-e2e (extractive reader + subagent judge); NOT official",
  "sample": {
@@ -14,16 +14,16 @@
    "n_daily": 23,
    "n_long": 78,
    "n_pairs": 19,
-   "A": 14.47,
-   "D": 19.23,
-   "L": 9.71,
-   "A_traffic": 21.05,
+   "A": 17.85,
+   "D": 23.08,
+   "L": 12.62,
+   "A_traffic": 25.73,
    "A_interval95": [
-    5.88,
-    24.95
+    8.43,
+    28.85
    ],
-   "pass_pct": 11.88,
-   "mean_points": 0.27,
+   "pass_pct": 14.85,
+   "mean_points": 0.3,
    "by_type": {
     "aggregate": {
      "n": 3,
@@ -39,7 +39,7 @@
     },
     "date_key": {
      "n": 6,
-     "pass_pct": 33.3
+     "pass_pct": 16.7
     },
     "due_day+no_due_control": {
      "n": 9,
@@ -47,15 +47,15 @@
     },
     "implicit": {
      "n": 30,
-     "pass_pct": 10.0
+     "pass_pct": 13.3
     },
     "legacy": {
      "n": 32,
-     "pass_pct": 9.4
+     "pass_pct": 12.5
     },
     "premise_twin": {
      "n": 5,
-     "pass_pct": 0.0
+     "pass_pct": 40.0
     },
     "regular": {
      "n": 11,
@@ -68,17 +68,17 @@
    },
    "cost_cny": {
     "system_calls": 0,
-    "memory_in_prompt": 0.2088,
-    "total_C": 0.2088,
-    "memory_tokens_total": 161108,
+    "memory_in_prompt": 0.249,
+    "total_C": 0.249,
+    "memory_tokens_total": 192132,
     "estimated_for_unanswered": 297
    },
    "leak_flags": [],
    "time_twin_leak_flags": [],
    "judge_format_failures": 0,
-   "C": 0.2088,
+   "C": 0.249,
    "C_ref_dev_qwen": 0.5805908135999998,
-   "S": 18.9
+   "S": 21.51
   },
   "M02": {
    "n_scored_main": 120,
@@ -86,16 +86,16 @@
    "n_daily": 37,
    "n_long": 72,
    "n_pairs": 11,
-   "A": 8.51,
-   "D": 10.42,
-   "L": 6.59,
-   "A_traffic": 14.15,
+   "A": 5.32,
+   "D": 6.25,
+   "L": 4.4,
+   "A_traffic": 8.16,
    "A_interval95": [
-    2.72,
-    15.22
+    1.14,
+    10.57
    ],
-   "pass_pct": 6.42,
-   "mean_points": 0.16,
+   "pass_pct": 4.59,
+   "mean_points": 0.14,
    "by_type": {
     "aggregate": {
      "n": 6,
@@ -115,11 +115,11 @@
     },
     "legacy": {
      "n": 20,
-     "pass_pct": 10.0
+     "pass_pct": 5.0
     },
     "premise_twin": {
      "n": 5,
-     "pass_pct": 40.0
+     "pass_pct": 20.0
     },
     "regular": {
      "n": 16,
@@ -132,79 +132,79 @@
    },
    "cost_cny": {
     "system_calls": 0,
-    "memory_in_prompt": 0.2974,
-    "total_C": 0.2974,
-    "memory_tokens_total": 229474,
+    "memory_in_prompt": 0.3058,
+    "total_C": 0.3058,
+    "memory_tokens_total": 235963,
     "estimated_for_unanswered": 272
    },
    "leak_flags": [],
    "time_twin_leak_flags": [],
    "judge_format_failures": 0,
-   "C": 0.2974,
+   "C": 0.3058,
    "C_ref_dev_qwen": 2.4779078591999997,
-   "S": 14.51
+   "S": 11.32
   }
  },
  "natural": {
   "n_items": 95,
-  "A": 6.96,
+  "A": 6.57,
   "A_interval95": [
-   0.63,
-   12.04
+   0.58,
+   11.3
   ],
-  "R": 4.45,
-  "P": 15.95,
+  "R": 4.05,
+  "P": 17.33,
   "by_class": {
-   "Z": 20.6,
-   "H": 20.7,
+   "Z": 25.0,
+   "H": 18.7,
    "X": 0.4,
-   "Y": 14.2,
-   "N0": 16.7
+   "Y": 18.3,
+   "N0": 6.7
   },
   "recall": 2.0,
-  "restraint": 83.58,
+  "restraint": 85.07,
   "fabrication": 0.0,
-  "hedge": 6.67,
+  "hedge": 0.0,
   "naturalness": 1.0,
   "x_diagnostics": {
    "n_X": 35,
-   "needed_memory_reached_model_pct": 25.7,
-   "used_when_reached_pct": 11.1,
+   "needed_memory_reached_model_pct": 54.3,
+   "used_when_reached_pct": 5.3,
    "used_when_not_reached_pct": 0.0,
-   "n_reached": 9,
+   "n_reached": 19,
    "X4_due_day": {
     "n": 13,
-    "reached_pct": 7.7
+    "reached_pct": 76.9
    }
   },
   "cost_cny": {
    "ingest": 0.0,
    "retrieve": 0.0,
-   "memory_in_prompt": 0.3075,
-   "total_C": 0.3075,
-   "memory_tokens_total": 237242
+   "memory_in_prompt": 0.343,
+   "total_C": 0.343,
+   "memory_tokens_total": 264677
   },
   "leak_flags": [],
   "n_contaminated": 0,
   "floor_ok": true,
   "sample50": {
-   "A": 4.28,
+   "A": 4.13,
    "R": 2.39,
-   "P": 20.1,
-   "restraint": 79.41,
+   "P": 15.0,
+   "restraint": 82.35,
    "fabrication": 0.0,
    "by_class": {
-    "Z": 43.8,
+    "Z": 28.1,
     "H": 8.8,
     "X": 0.8,
-    "Y": 7.8,
-    "N0": 33.3
+    "Y": 15.6,
+    "N0": 0.0
    }
   },
-  "C": 0.3075,
+  "C": 0.343,
   "C_ref_dev_qwen": 2.98281,
-  "S": 12.96,
-  "S_50": 10.28
+  "S": 12.57,
+  "S_50": 10.13
  },
  "reference_dev_leaderboard": {
   "M01": {
@@ -224,8 +224,8 @@
   }
  },
  "composite": {
-  "S": 14.83,
-  "A": 9.22,
+  "S": 14.49,
+  "A": 9.08,
   "floor_ok": true
  }
 }

@@ -14,6 +14,7 @@
 | `offline_probe.py` | 无密钥离线检索面读数：主榜 dev 797 题 + 自然榜 dev tier A 76 题（不调答题/判分模型）。 |
 | `_stubs/numpy.py` | 本机未装 numpy 时顶住 `bench22.systems` 顶层 import；真用到 numpy 属性立即抛错（官方 harness 只在 qwen-base 运行期用）。 |
 | `out/dev-offline/` | 离线读数产物：`summary.json`、`main-dev-retrieval.jsonl`、`natural-dev-tierA-retrieval.jsonl`。 |
+| `out/dev-offline-p9/`、`out/dev-sentinel-p9/` | 0.3.0 交付包（解包后 `dist/index.js`）经阶段 B 桥复跑：离线读数与阶段 B 逐行一致；哨兵 0/24（报告 `../BENCH22_E2E_030_REPORT_2026-12-24.md`） |
 
 ## 环境变量（都有默认值）
 

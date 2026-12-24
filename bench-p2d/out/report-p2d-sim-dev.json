@@ -1,0 +1,231 @@
+{
+ "run": "p2d-sim-dev",
+ "system": "loom-valve",
+ "mode": "simulated-e2e (extractive reader + subagent judge); NOT official",
+ "sample": {
+  "per_persona": 120,
+  "seed": 20261109,
+  "n_ids": 240
+ },
+ "main": {
+  "M01": {
+   "n_scored_main": 120,
+   "n_units": 101,
+   "n_daily": 23,
+   "n_long": 78,
+   "n_pairs": 19,
+   "A": 14.47,
+   "D": 19.23,
+   "L": 9.71,
+   "A_traffic": 21.05,
+   "A_interval95": [
+    5.88,
+    24.95
+   ],
+   "pass_pct": 11.88,
+   "mean_points": 0.27,
+   "by_type": {
+    "aggregate": {
+     "n": 3,
+     "pass_pct": 0.0
+    },
+    "condition_control+condition_twin": {
+     "n": 3,
+     "pass_pct": 0.0
+    },
+    "condition_control+implicit": {
+     "n": 1,
+     "pass_pct": 0.0
+    },
+    "date_key": {
+     "n": 6,
+     "pass_pct": 33.3
+    },
+    "due_day+no_due_control": {
+     "n": 9,
+     "pass_pct": 0.0
+    },
+    "implicit": {
+     "n": 30,
+     "pass_pct": 10.0
+    },
+    "legacy": {
+     "n": 32,
+     "pass_pct": 9.4
+    },
+    "premise_twin": {
+     "n": 5,
+     "pass_pct": 0.0
+    },
+    "regular": {
+     "n": 11,
+     "pass_pct": 36.4
+    },
+    "time_twin": {
+     "n": 1,
+     "pass_pct": 0.0
+    }
+   },
+   "cost_cny": {
+    "system_calls": 0,
+    "memory_in_prompt": 0.2088,
+    "total_C": 0.2088,
+    "memory_tokens_total": 161108,
+    "estimated_for_unanswered": 297
+   },
+   "leak_flags": [],
+   "time_twin_leak_flags": [],
+   "judge_format_failures": 0,
+   "C": 0.2088,
+   "C_ref_dev_qwen": 0.5805908135999998,
+   "S": 18.9
+  },
+  "M02": {
+   "n_scored_main": 120,
+   "n_units": 109,
+   "n_daily": 37,
+   "n_long": 72,
+   "n_pairs": 11,
+   "A": 8.51,
+   "D": 10.42,
+   "L": 6.59,
+   "A_traffic": 14.15,
+   "A_interval95": [
+    2.72,
+    15.22
+   ],
+   "pass_pct": 6.42,
+   "mean_points": 0.16,
+   "by_type": {
+    "aggregate": {
+     "n": 6,
+     "pass_pct": 0.0
+    },
+    "date_key": {
+     "n": 2,
+     "pass_pct": 50.0
+    },
+    "due_day+no_due_control": {
+     "n": 5,
+     "pass_pct": 0.0
+    },
+    "implicit": {
+     "n": 54,
+     "pass_pct": 0.0
+    },
+    "legacy": {
+     "n": 20,
+     "pass_pct": 10.0
+    },
+    "premise_twin": {
+     "n": 5,
+     "pass_pct": 40.0
+    },
+    "regular": {
+     "n": 16,
+     "pass_pct": 12.5
+    },
+    "time_twin": {
+     "n": 1,
+     "pass_pct": 0.0
+    }
+   },
+   "cost_cny": {
+    "system_calls": 0,
+    "memory_in_prompt": 0.2974,
+    "total_C": 0.2974,
+    "memory_tokens_total": 229474,
+    "estimated_for_unanswered": 272
+   },
+   "leak_flags": [],
+   "time_twin_leak_flags": [],
+   "judge_format_failures": 0,
+   "C": 0.2974,
+   "C_ref_dev_qwen": 2.4779078591999997,
+   "S": 14.51
+  }
+ },
+ "natural": {
+  "n_items": 95,
+  "A": 6.96,
+  "A_interval95": [
+   0.63,
+   12.04
+  ],
+  "R": 4.45,
+  "P": 15.95,
+  "by_class": {
+   "Z": 20.6,
+   "H": 20.7,
+   "X": 0.4,
+   "Y": 14.2,
+   "N0": 16.7
+  },
+  "recall": 2.0,
+  "restraint": 83.58,
+  "fabrication": 0.0,
+  "hedge": 6.67,
+  "naturalness": 1.0,
+  "x_diagnostics": {
+   "n_X": 35,
+   "needed_memory_reached_model_pct": 25.7,
+   "used_when_reached_pct": 11.1,
+   "used_when_not_reached_pct": 0.0,
+   "n_reached": 9,
+   "X4_due_day": {
+    "n": 13,
+    "reached_pct": 7.7
+   }
+  },
+  "cost_cny": {
+   "ingest": 0.0,
+   "retrieve": 0.0,
+   "memory_in_prompt": 0.3075,
+   "total_C": 0.3075,
+   "memory_tokens_total": 237242
+  },
+  "leak_flags": [],
+  "n_contaminated": 0,
+  "floor_ok": true,
+  "sample50": {
+   "A": 4.28,
+   "R": 2.39,
+   "P": 20.1,
+   "restraint": 79.41,
+   "fabrication": 0.0,
+   "by_class": {
+    "Z": 43.8,
+    "H": 8.8,
+    "X": 0.8,
+    "Y": 7.8,
+    "N0": 33.3
+   }
+  },
+  "C": 0.3075,
+  "C_ref_dev_qwen": 2.98281,
+  "S": 12.96,
+  "S_50": 10.28
+ },
+ "reference_dev_leaderboard": {
+  "M01": {
+   "A": 51.25,
+   "C": 0.5805908135999998,
+   "n_units": 113
+  },
+  "M02": {
+   "A": 50.58473080317741,
+   "C": 2.4779078591999997,
+   "n_units": 114
+  },
+  "natural": {
+   "A": 32.66429495472187,
+   "C": 2.98281,
+   "n_probes": 50
+  }
+ },
+ "composite": {
+  "S": 14.83,
+  "A": 9.22,
+  "floor_ok": true
+ }
+}

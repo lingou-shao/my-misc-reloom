@@ -18,7 +18,9 @@
 | `adjudicate.py` | 把盲复核结论写回指定 id 的 `judgments.jsonl` 并重算 `pass/points`（`--follow-second`） |
 | `calib.py` | 读者标定：同 24 题让子代理真模型只读提示词答题 → 子代理按 `judge.md` 判分 → 对比确定性读者通过率（`calib-report.json`） |
 | `sim_summarize.py` | 组装 `out/report.json`：官方 `runner.summarize`（主榜）+ `natural.cmd_summarize`（自然）+ 50 题抽样口径 + dev qwen-base `C_ref` + 综合分 `S` |
-| `out/report.json` | 本批模拟读数汇总（主榜 M01/M02、自然榜、composite） |
+| `out/report.json` | 最新一次汇总（当前为 `p9-sim-dev`：0.3.0 包全链路，非官方模拟口径） |
+| `out/report-p9-sim-dev.json` / `out/report-p2d-sim-dev.json` | 两次运行的报告副本（P9 全链路 0.3.0 / P2-D 阶段 A，同抽样同比） |
+| `out/evidence/`、`out/evidence-p9/` | 两次运行的最终校验与盲复核证据 |
 | `work/` | 运行期中间批次文件与标定/审计证据（不全部入库，关键报告在 `out/evidence/`） |
 
 ## 环境变量（都有默认值）
@@ -61,6 +63,15 @@ python bench-p2d/calib.py --run p2d-sim-dev --judge-prepare
 # 子代理判分写到 work/p2d-sim-dev/calib/judge.jsonl
 python bench-p2d/calib.py --run p2d-sim-dev --report
 ```
+
+## P9：用 0.3.0 打包产物跑一轮（2026-12-24）
+
+同一套协议换被测实现：把 `dsh-memory-loom-0.3.0.tgz` 解包到 `_pkg-build/p0a1/p9-pkg-030/package/`，
+设 `P2C_BRIDGE=<re-loom>/bench-p2c/valve_bridge_stageb.mjs`、`P3B_NEXT_INDEX=<解包>/dist/index.js`、
+`P2C_TMP_ROOT=<re-loom>/_pkg-build/p9-tmp-e2e` 后，依次执行 `collect.py --run p9-sim-dev --what all` →
+`answer.py --run p9-sim-dev` → `judge_batches.py --run p9-sim-dev --kind all` → 子代理判分 →
+`judge_finalize.py --run p9-sim-dev --kind main|natural` → `audit.py --run p9-sim-dev --prepare|--compare` →
+`sim_summarize.py --run p9-sim-dev`。报告见 `../BENCH22_E2E_030_REPORT_2026-12-24.md`（**非官方模拟口径**）。
 
 ## 拿到官方密钥后
 
