@@ -1,0 +1,71 @@
+{
+ "note": "valve-probe base (no replace) vs after (--replace). main-dev 797 items; 628 with evidence.",
+ "runs": {
+  "base": {
+   "any_pct": 51.9,
+   "all_pct": 25.3,
+   "tokens": {
+    "median": 1967,
+    "p95": 1999,
+    "max": 2000,
+    "mean": 1803.1
+   },
+   "leak": 0,
+   "degraded": 0
+  },
+  "after": {
+   "any_pct": 52.4,
+   "all_pct": 25.5,
+   "tokens": {
+    "median": 1964,
+    "p95": 1998,
+    "max": 2000,
+    "mean": 1796.6
+   },
+   "leak": 0,
+   "degraded": 0
+  }
+ },
+ "replacements": {
+  "n_items": 797,
+  "n_with_evidence": 628,
+  "candidates": 10115,
+  "admitted": 4221,
+  "accepted": 544,
+  "reject_reasons": {
+   "polarity": 5091,
+   "covers_strictly_more": 327,
+   "empty_incumbent_needs_two_keywords": 1224,
+   "budget_non_increase": 1518,
+   "cue": 1507,
+   "needFill": 935,
+   "one_to_one": 204,
+   "covers_all_obligations_of": 568,
+   "incumbent_keyword_obligation": 40
+  },
+  "accepted_rows": 283,
+  "tokens_delta_on_accepted": -7215
+ },
+ "gained": [
+  {
+   "id": "M01-G190/s2",
+   "hit": 3707
+  },
+  {
+   "id": "M01-G149/h",
+   "hit": 3825
+  },
+  {
+   "id": "M02-G130/e",
+   "hit": 4504
+  }
+ ],
+ "lost": [],
+ "rows_used_turns_changed": 277,
+ "rows_tokens_changed": 269,
+ "tokens_delta_sum_on_changed_rows": -5136,
+ "determinism": {
+  "cmd": "valve_probe.mjs --personas M01 --limit 24 --replace (twice)",
+  "sha256": "84297eb9ee651048984d735efe842ae7a09c288cc445db57b307b70dc721839b"
+ }
+}

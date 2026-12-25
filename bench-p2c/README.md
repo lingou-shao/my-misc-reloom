@@ -12,9 +12,12 @@
 | `run_p2c.py` | 注册 `loom-valve` 后原样调用官方 `bench22.runner` / `bench22.natural`（同旧 `bench-22/run_dev.py` 手法）。 |
 | `selfcheck_p2c.py` | 无密钥离线自检（12 项）：读旧引擎库、硬顶、`used_turns≤cutoff`、确定性、mark/tail/rewind。 |
 | `offline_probe.py` | 无密钥离线检索面读数：主榜 dev 797 题 + 自然榜 dev tier A 76 题（不调答题/判分模型）。 |
+| `valve_probe.mjs` | Node 进程内主榜 dev 离线检索面探针（`ingestTurn` v13 写 + 新阀门 `memoryContext.compile` 读；不调任何模型）：`--out <dir> [--personas M01,M02] [--limit N] [--trace] [--replace]`；`--replace` 传 `admissionReplace:true` 启用 2c 受约束替换；输出行含 `recent_turns` 与 `replacements{candidates,admitted,accepted,reject_reasons,accepted_pairs}`。 |
+| `admission_eval.mjs` | 方向 2 影子评估：`--shadow <dir> --base <dir> --out <file>`；汇总证书/替换拒绝码，把 `accept_replace` 应用到 `used_turns` 重算命中（positives/negatives），并检查影子输出与基线逐字段一致（`shadow_identical_to_base.diffs`）。 |
 | `_stubs/numpy.py` | 本机未装 numpy 时顶住 `bench22.systems` 顶层 import；真用到 numpy 属性立即抛错（官方 harness 只在 qwen-base 运行期用）。 |
 | `out/dev-offline/` | 离线读数产物：`summary.json`、`main-dev-retrieval.jsonl`、`natural-dev-tierA-retrieval.jsonl`。 |
 | `out/dev-offline-p9/`、`out/dev-sentinel-p9/` | 0.3.0 交付包（解包后 `dist/index.js`）经阶段 B 桥复跑：离线读数与阶段 B 逐行一致；哨兵 0/24（报告 `../BENCH22_E2E_030_REPORT_2026-12-24.md`） |
+| `out/valve-probe-{base,shadow,shadow2,after}/`、`out/admission-eval.json` | 方向 2 四轮探针产物与影子评估（报告 `../ADMISSION_VALVE_REPORT_2026-12-25.md`）：base any 51.9%/all 25.3%、after 52.4%/25.5%、tokens 1967/1999→1964/1998、+3/−0；`after/vs-base-delta.json` 为紧凑差异 |
 
 ## 环境变量（都有默认值）
 
@@ -37,6 +40,13 @@ python bench-p2c/selfcheck_p2c.py
 python bench-p2c/run_p2c.py --release <dataset> --system loom-valve --split dev --run p2c-dev-sentinel --sentinel
 # 离线检索面读数（无答题/判分模型）
 python bench-p2c/offline_probe.py --release <dataset> --out bench-p2c/out/dev-offline
+# 方向 2 四轮（无模型；base/shadow2/after 与首版 shadow 均在 out/valve-probe-*/）
+node bench-p2c/valve_probe.mjs --out bench-p2c/out/valve-probe-base
+node bench-p2c/valve_probe.mjs --out bench-p2c/out/valve-probe-shadow2 --trace
+node bench-p2c/valve_probe.mjs --out bench-p2c/out/valve-probe-after --replace --trace
+node bench-p2c/admission_eval.mjs --shadow bench-p2c/out/valve-probe-shadow2 --base bench-p2c/out/valve-probe-base --out bench-p2c/out/admission-eval.json
+# 确定性小样（两次输出 main-dev-retrieval.jsonl 应逐字节相同）
+node bench-p2c/valve_probe.mjs --personas M01 --limit 24 --replace --out bench-p2c/out/det-a
 ```
 
 ## 需要密钥的官方读数（本机当前环境缺凭据，未执行）
