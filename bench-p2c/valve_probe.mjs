@@ -31,8 +31,26 @@ const NEXT_INDEX = path.resolve(
 );
 const PERSONAS = String(argOf('personas', 'M01,M02')).split(',').filter(Boolean);
 const LIMIT = Number(argOf('limit', '0')) || 0;
+/* 可选：只跑指定题号（调试负向/增益样本，配合 --trace 用；不传则跑全量）。 */
+const ONLY_IDS = String(argOf('ids', '')).split(',').filter(Boolean);
 const TRACE = hasFlag('trace');
 const REPLACE = hasFlag('replace');
+const SEMANTIC = hasFlag('semantic');
+const semNum = (name) => {
+	const raw = argOf(name, '');
+	if (raw === '' || raw == null) return null;
+	const value = Number(raw);
+	return Number.isFinite(value) ? value : null;
+};
+const semCfg = SEMANTIC
+	? {
+			mode: 'local',
+			...(semNum('sem-k') !== null ? { maxHits: semNum('sem-k') } : {}),
+			...(semNum('sem-min') !== null ? { minSimilarity: semNum('sem-min') } : {}),
+			...(semNum('sem-weight') !== null ? { strengthWeight: semNum('sem-weight') } : {}),
+			...(semNum('sem-maxdocs') !== null ? { maxDocs: semNum('sem-maxdocs') } : {})
+		}
+	: {};
 const TMP = path.resolve(String(argOf('tmp', path.join(WORKSPACE, '_pkg-build', 'valve-probe-tmp'))));
 
 const jl = (file) =>
@@ -86,13 +104,16 @@ for (const persona of PERSONAS) {
 			return k && k.split === 'dev' && k.kind === 'main' && k.persona === persona;
 		})
 		.sort((a, b) => a.cutoff_turn - b.cutoff_turn || (a.id < b.id ? -1 : 1));
-	const slice = LIMIT > 0 ? mine.slice(0, LIMIT) : mine;
+	const slice = (LIMIT > 0 ? mine.slice(0, LIMIT) : mine).filter(
+		(e) => ONLY_IDS.length === 0 || ONLY_IDS.includes(e.id)
+	);
 	if (slice.length === 0) continue;
 	const turns = history(persona);
 	const dbPath = path.join(TMP, `${persona}.db`);
 	for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbPath + suffix, { force: true });
 	const cfg = next.LoomConfig({
 		storage: { mode: 'sqlite-rw', path: dbPath },
+		...(SEMANTIC ? { embedding: semCfg } : {}),
 		memoryContext: { maxPromptTokens: 2000, ...(REPLACE ? { admissionReplace: true } : {}) }
 	});
 	const loom = next.createLoomNext(cfg, { logger: next.silentLogger });
@@ -127,12 +148,14 @@ for (const persona of PERSONAS) {
 			}
 			const k = keys.get(e.id);
 			clock = Math.max(clock, Date.parse(e.now));
+			const compileStarted = realNow();
 			const r = await loom.services.memoryContext.compile({
 				scope,
 				sessionId,
 				query: String(e.question),
 				now: Date.parse(e.now)
 			});
+			const compileMs = realNow() - compileStarted;
 			const ev = (k.evidence_turns || []).map(Number).filter((n) => Number.isFinite(n));
 			const evSet = new Set(ev);
 			const used = [...new Set(r.usedTurns.map(Number))].sort((a, b) => a - b);
@@ -161,7 +184,13 @@ for (const persona of PERSONAS) {
 				covered: r.coveredNeedKeys.length,
 				aggregate: Boolean(r.plan.aggregate),
 				leak_turns: used.filter((t) => t > cut),
-				recent_turns: r.recentTurns.map((t) => t.turn)
+				recent_turns: r.recentTurns.map((t) => t.turn),
+				compile_ms: compileMs,
+				semantic_selected: r.selected.filter((s) => (s.channels || []).includes('semantic')).length,
+				semantic_selected_refs: r.selected
+					.filter((s) => (s.channels || []).includes('semantic'))
+					.map((s) => `${s.card.ref.layer}:${s.card.ref.id}`),
+				semantic_trace: r.trace.filter((t) => (t.channels || []).includes('semantic')).length
 			};
 			{
 				const traceByRef = new Map();

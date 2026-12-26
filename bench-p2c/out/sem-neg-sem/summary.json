@@ -1,0 +1,56 @@
+{
+ "generated_at": "2026-12-26T13:58:47.250Z",
+ "next_index": "C:\\Users\\shaoz\\Desktop\\re-loom\\_pkg-build\\p0a1\\next-src-6d11c44\\dist\\index.js",
+ "mode": "offline-retrieval-only (in-process Node probe; no model calls)",
+ "main_dev": {
+  "n_items": 4,
+  "n_with_evidence": 4,
+  "evidence_hit_any_pct": 25,
+  "evidence_hit_all_pct": 0,
+  "hit_any_n": 1,
+  "hit_all_n": 0,
+  "tokens": {
+   "median": 1989,
+   "p95": 2000,
+   "max": 2000,
+   "mean": 1878
+  },
+  "degraded_items": 0,
+  "leak_items": 0,
+  "by_probe_type": {
+   "aggregate": {
+    "n": 1,
+    "with_evidence": 1,
+    "evidence_hit_any_pct": 0,
+    "evidence_hit_all_pct": 0,
+    "tokens_median": 2000,
+    "tokens_p95": 2000
+   },
+   "date_key": {
+    "n": 1,
+    "with_evidence": 1,
+    "evidence_hit_any_pct": 0,
+    "evidence_hit_all_pct": 0,
+    "tokens_median": 1989,
+    "tokens_p95": 1989
+   },
+   "implicit": {
+    "n": 1,
+    "with_evidence": 1,
+    "evidence_hit_any_pct": 0,
+    "evidence_hit_all_pct": 0,
+    "tokens_median": 1978,
+    "tokens_p95": 1978
+   },
+   "regular": {
+    "n": 1,
+    "with_evidence": 1,
+    "evidence_hit_any_pct": 100,
+    "evidence_hit_all_pct": 0,
+    "tokens_median": 1545,
+    "tokens_p95": 1545
+   }
+  }
+ },
+ "elapsed_s": 307.6
+}

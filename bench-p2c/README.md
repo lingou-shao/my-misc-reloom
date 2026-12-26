@@ -47,6 +47,15 @@ node bench-p2c/valve_probe.mjs --out bench-p2c/out/valve-probe-after --replace -
 node bench-p2c/admission_eval.mjs --shadow bench-p2c/out/valve-probe-shadow2 --base bench-p2c/out/valve-probe-base --out bench-p2c/out/admission-eval.json
 # 确定性小样（两次输出 main-dev-retrieval.jsonl 应逐字节相同）
 node bench-p2c/valve_probe.mjs --personas M01 --limit 24 --replace --out bench-p2c/out/det-a
+
+# 语义补召回通道（2026-12-26，bge-small-zh-v1.5 q8，默认 embedding.mode=off；--semantic 即 mode=local）
+# 需源码树 node_modules 有 onnxruntime-node（可选依赖；实验期用 junction 指向 bench-sem/node_modules）
+node bench-p2c/valve_probe.mjs --semantic --out bench-p2c/out/sem-full-01 --tmp _pkg-build/valve-probe-tmp-sem
+node bench-p2c/sem_diff.mjs bench-p2c/out/valve-probe-base bench-p2c/out/sem-full-01 > bench-p2c/out/sem-full-01/diff-vs-base.json
+# 可选参数：--sem-k <maxHits=8> --sem-min <minSimilarity=0.4> --sem-weight <strengthWeight=0.6> --sem-maxdocs <20000>
+# 定向复跑（负向/收益样本，配合 --trace）：--ids "M01-G148/a,M02-G189/b,M02-G152/h,M02-F16/b"
+# 确定性：同 --semantic 参数两次输出 main-dev-retrieval.jsonl 去掉 compile_ms 后应逐字节相同
+# 读数（dev 主榜有证据 628 题）：any 51.9→58.1%（+42/−3）、all 25.3→28.8%（+24/−2）、tokens 中位/P95 1968/1998、leak0/degraded0
 ```
 
 ## 需要密钥的官方读数（本机当前环境缺凭据，未执行）
